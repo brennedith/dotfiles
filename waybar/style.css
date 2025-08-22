@@ -1,0 +1,256 @@
+/* =============================================================================
+ * Minimal Waybar Style Configuration
+ * Dark, clean theme without bright colors
+ * ============================================================================= */
+
+/* Universal styling */
+* {
+    border: none;
+    border-radius: 0;
+    font-family: "JetBrainsMono Nerd Font", "Ubuntu Nerd Font", monospace;
+    font-size: 14px;
+    min-height: 0;
+}
+
+/* Main waybar window */
+window#waybar {
+    background-color: rgba(30, 30, 30, 0.95);
+    color: #e0e0e0;
+    transition-property: background-color;
+    transition-duration: 0.5s;
+    border-bottom: 1px solid #404040;
+}
+
+window#waybar.hidden {
+    opacity: 0.2;
+}
+
+/* Workspaces */
+#workspaces {
+    margin: 0 8px;
+}
+
+#workspaces button {
+    padding: 2px 8px;
+    margin: 2px 1px;
+    background-color: transparent;
+    color: #888888;
+    border-radius: 2px;
+    transition: all 0.2s ease-in-out;
+}
+
+#workspaces button:hover {
+    background-color: rgba(255, 255, 255, 0.1);
+    color: #c0c0c0;
+}
+
+#workspaces button.active,
+#workspaces button.focused {
+    background-color: #505050;
+    color: #ffffff;
+}
+
+#workspaces button.urgent {
+    background-color: #704040;
+    color: #ffffff;
+}
+
+/* Window title */
+#window {
+    margin: 0 8px;
+    padding: 0 8px;
+    color: #b0b0b0;
+    font-weight: normal;
+}
+
+/* Mode indicator */
+#mode {
+    background-color: #404040;
+    color: #ffffff;
+    padding: 0 8px;
+    margin: 2px 4px;
+    border-radius: 2px;
+}
+
+/* Right side modules */
+#idle_inhibitor,
+#cpu,
+#memory,
+#disk,
+#temperature,
+#backlight,
+#network,
+#pulseaudio,
+#battery,
+#clock,
+#tray,
+#power-profiles-daemon,
+#language {
+    padding: 0 8px;
+    margin: 2px 1px;
+    background-color: rgba(60, 60, 60, 0.8);
+    color: #e0e0e0;
+    border-radius: 2px;
+}
+
+/* Individual module styling */
+#cpu {
+    color: #a0a0a0;
+}
+
+#memory {
+    color: #a0a0a0;
+}
+
+#disk {
+    color: #a0a0a0;
+}
+
+#temperature {
+    color: #a0a0a0;
+}
+
+#temperature.critical {
+    color: #d0a0a0;
+    background-color: rgba(80, 40, 40, 0.8);
+}
+
+#backlight {
+    color: #a0a0a0;
+}
+
+#network {
+    color: #a0a0a0;
+}
+
+#network.disconnected {
+    color: #808080;
+    background-color: rgba(60, 60, 60, 0.5);
+}
+
+#pulseaudio {
+    color: #a0a0a0;
+}
+
+#pulseaudio.muted {
+    color: #808080;
+    background-color: rgba(60, 60, 60, 0.5);
+}
+
+#battery {
+    color: #a0a0a0;
+}
+
+#battery.charging {
+    color: #b0b0b0;
+}
+
+#battery.warning:not(.charging) {
+    color: #c0a080;
+    background-color: rgba(70, 60, 40, 0.8);
+}
+
+#battery.critical:not(.charging) {
+    color: #d0a0a0;
+    background-color: rgba(80, 40, 40, 0.8);
+    animation: blink 2s linear infinite alternate;
+}
+
+@keyframes blink {
+    to {
+        background-color: rgba(100, 50, 50, 0.8);
+    }
+}
+
+#clock {
+    color: #e0e0e0;
+    font-weight: normal;
+}
+
+#tray {
+    background-color: transparent;
+}
+
+#tray > .passive {
+    -gtk-icon-effect: dim;
+}
+
+#tray > .needs-attention {
+    -gtk-icon-effect: highlight;
+    background-color: rgba(80, 60, 40, 0.8);
+    border-radius: 2px;
+}
+
+/* Idle inhibitor */
+#idle_inhibitor {
+    color: #a0a0a0;
+}
+
+#idle_inhibitor.activated {
+    color: #c0c0c0;
+    background-color: rgba(80, 80, 60, 0.8);
+}
+
+/* Power profiles daemon */
+#power-profiles-daemon {
+    color: #a0a0a0;
+}
+
+#power-profiles-daemon.performance {
+    color: #d0a080;
+    background-color: rgba(80, 60, 40, 0.8);
+}
+
+#power-profiles-daemon.balanced {
+    color: #a0a0a0;
+}
+
+#power-profiles-daemon.power-saver {
+    color: #80b080;
+    background-color: rgba(40, 60, 40, 0.8);
+}
+
+/* Language/keyboard layout */
+#language {
+    color: #a0a0a0;
+    min-width: 24px;
+}
+
+/* Sway language module specifically */
+#sway-language,
+.modules-right #language {
+    color: #a0a0a0;
+    background-color: rgba(60, 60, 60, 0.8);
+    padding: 0 8px;
+    margin: 2px 1px;
+    border-radius: 2px;
+}
+
+/* Custom modules styling */
+#custom-media {
+    background-color: rgba(60, 60, 60, 0.8);
+    color: #a0a0a0;
+    min-width: 100px;
+}
+
+#custom-power {
+    color: #a0a0a0;
+    padding: 0 6px;
+}
+
+#custom-power:hover {
+    background-color: rgba(80, 40, 40, 0.8);
+    color: #d0a0a0;
+}
+
+/* Tooltip styling */
+tooltip {
+    background: rgba(40, 40, 40, 0.95);
+    border: 1px solid #606060;
+    border-radius: 3px;
+    color: #e0e0e0;
+}
+
+tooltip label {
+    color: #e0e0e0;
+}

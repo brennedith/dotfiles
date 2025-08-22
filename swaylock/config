@@ -1,0 +1,57 @@
+# Colors from your sway config
+# $bg-color:            #1e1e1e
+# $inactive-bg-color:   #3c3c3c  
+# $text-color:          #e0e0e0
+# $inactive-text-color: #888888
+# $urgent-bg-color:     #704040
+# $border-color:        #404040
+
+# Background and general appearance
+color=1e1e1e
+image=/home/brennedith/wallpaper.jpg
+scaling=fill
+
+# Ring (the circle around password input)
+ring-color=404040
+ring-clear-color=404040
+ring-caps-lock-color=704040
+ring-ver-color=3c3c3c
+ring-wrong-color=704040
+
+# Key highlight (the circle that fills as you type)
+key-hl-color=e0e0e0
+caps-lock-key-hl-color=e0e0e0
+caps-lock-bs-hl-color=704040
+bs-hl-color=704040
+
+# Inside the ring
+inside-color=1e1e1e80
+inside-clear-color=1e1e1e80
+inside-caps-lock-color=1e1e1e80
+inside-ver-color=1e1e1e80
+inside-wrong-color=704040
+
+# Separator line
+separator-color=404040
+
+# Text colors
+text-color=e0e0e0
+text-clear-color=e0e0e0
+text-caps-lock-color=e0e0e0
+text-ver-color=888888
+text-wrong-color=e0e0e0
+
+# Layout and positioning
+font=JetBrainsMono Nerd Font
+font-size=14
+indicator-radius=80
+indicator-thickness=8
+line-color=404040
+line-clear-color=404040
+line-caps-lock-color=704040
+line-ver-color=3c3c3c
+line-wrong-color=704040
+
+# Disable the default unlock indicator
+show-failed-attempts
+daemonize
