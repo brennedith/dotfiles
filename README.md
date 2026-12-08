@@ -13,6 +13,8 @@ take any commit, HEAD, the index (staged) or the worktree (unstaged), and the
 swap button exchanges the two sides. Review state persists in the repo's git
 dir and never enters the worktree. It is keyed by the content of the diff
 (git patch-id), so it survives a rebase that does not change the diff.
+The topbar also picks difftastic's syntax highlighting (on/off, on by
+default) and the context line count (default 3).
 
 The commit list shows the 500 newest commits; `-commits N` changes that and
 `-commits -1` shows total history.
