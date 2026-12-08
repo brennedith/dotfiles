@@ -587,9 +587,13 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 			}
 			out = append(out, head+fmt.Sprintf(`<div class="error-line">%s</div>`, pyEscape(txt)))
 		} else {
+			collapse := ""
+			if isDone {
+				collapse = " collapsed"
+			}
 			out = append(out, head+fmt.Sprintf(
-				`<pre class="term%s" style="width:%dch">%s</pre>`,
-				grey, width, ansiToHtml(stdout.String(), th.palette)))
+				`<div class="wrap%s"><div class="wrap-inner"><pre class="term" style="width:%dch">%s</pre></div></div>`,
+				collapse, width, ansiToHtml(stdout.String(), th.palette)))
 		}
 	}
 	dt := time.Since(t0).Seconds()
@@ -843,26 +847,28 @@ const page = `<!doctype html>
   .bar select[name="rev"], .bar select[name="rev2"] { max-width: 38ch; }
   .bar input[name="width"] { width: 62px; cursor: text; }
   .bar .unit { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
-  .progress { display: flex; align-items: center; gap: 10px; margin-left: auto; white-space: nowrap; }
-  .progress-text { font-size: 11.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .progress-track { width: 96px; height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
+  .review-box {
+    position: sticky; top: 0; z-index: 3;
+    padding: 12px 14px 11px; border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel2) 90%, transparent);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .review-head { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); margin-bottom: 8px; }
+  .review-row { display: flex; align-items: center; gap: 10px; }
+  .progress-text { font-size: 12px; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .progress-track { flex: 1; height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
   .progress-fill { display: block; height: 100%; width: 0; background: var(--add); border-radius: 999px; transition: width .25s ease; }
 
-  .layout { display: grid; grid-template-columns: 262px 236px minmax(0, 1fr); align-items: start; }
+  .layout { display: grid; grid-template-columns: 272px minmax(0, 1fr); align-items: start; }
   .side {
     position: sticky; top: var(--barh); height: calc(100vh - var(--barh));
     overflow-y: auto; border-right: 1px solid var(--border);
     background: var(--panel2);
   }
   .side-head {
-    position: sticky; top: 0; z-index: 2;
     padding: 12px 16px 8px; font-size: 10.5px; font-weight: 700;
     text-transform: uppercase; letter-spacing: .09em; color: var(--muted);
-    background: color-mix(in srgb, var(--panel2) 88%, transparent);
-    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
   }
-  .side.commits { background: var(--panel2); }
-  .side.files { background: var(--panel); }
 
   .side a.commit {
     display: flex; align-items: center; gap: 9px; margin: 2px 8px;
@@ -876,9 +882,9 @@ const page = `<!doctype html>
   .side a.commit .hash { font: 600 11px var(--mono); color: var(--accent); background: var(--accent-dim); border-radius: 5px; padding: 2px 5px; flex: 0 0 auto; }
   .side a.commit .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  .msgs { padding: 2px 16px 12px; border-bottom: 1px solid var(--border); max-height: 38vh; overflow-y: auto; }
-  .msgs::before { content: "Messages"; display: block; margin-bottom: 8px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
-  .msg { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; margin-bottom: 10px; color: var(--fg); border-left: 2px solid var(--border); padding-left: 9px; }
+  .msgs { margin: 0 0 16px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+  .msgs::before { content: "Messages"; display: block; margin-bottom: 10px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
+  .msg { font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; margin-bottom: 12px; color: var(--fg); border-left: 3px solid var(--accent); padding-left: 12px; }
   .msg:last-child { margin-bottom: 0; }
 
   .files .dir { display: block; padding: 8px 16px 3px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -920,7 +926,10 @@ const page = `<!doctype html>
   .main h2.done .rev { color: var(--add); border-color: color-mix(in srgb, var(--add) 45%, transparent); background: color-mix(in srgb, var(--add) 12%, transparent); }
   .main h2.done .rev::before { content: "\2713 "; }
   .main h2.done .path, .main h2.done .cnt { opacity: .55; }
-  .main h2.done pre.term { opacity: .55; }
+  .wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s ease, opacity .3s ease; }
+  .wrap.collapsed { grid-template-rows: 0fr; opacity: 0; }
+  .wrap-inner { min-height: 0; overflow: hidden; }
+  .wrap-inner pre.term { overflow-x: auto; }
 
   .rev { font: 600 11px var(--sans); color: var(--muted); text-decoration: none; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 4px 13px; margin-left: auto; transition: all .15s ease; }
   .rev:hover { color: var(--fg); border-color: var(--accent); }
@@ -938,15 +947,13 @@ const page = `<!doctype html>
   .empty-card p { margin: 10px 0 0; font-size: 13.5px; }
   .empty-icon { display: block; font-size: 30px; color: var(--add); }
 
-  .side::-webkit-scrollbar, .files::-webkit-scrollbar, .main::-webkit-scrollbar, pre.term::-webkit-scrollbar, .msgs::-webkit-scrollbar { width: 10px; height: 10px; }
-  .side::-webkit-scrollbar-thumb, .files::-webkit-scrollbar-thumb, .main::-webkit-scrollbar-thumb, pre.term::-webkit-scrollbar-thumb, .msgs::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
-  .side::-webkit-scrollbar-track, .files::-webkit-scrollbar-track, pre.term::-webkit-scrollbar-track, .msgs::-webkit-scrollbar-track { background: transparent; }
+  .side::-webkit-scrollbar, .files::-webkit-scrollbar, .main::-webkit-scrollbar, pre.term::-webkit-scrollbar { width: 10px; height: 10px; }
+  .side::-webkit-scrollbar-thumb, .files::-webkit-scrollbar-thumb, .main::-webkit-scrollbar-thumb, pre.term::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  .side::-webkit-scrollbar-track, .files::-webkit-scrollbar-track, pre.term::-webkit-scrollbar-track { background: transparent; }
 
   @media (max-width: 980px) {
-    .layout { grid-template-columns: 220px minmax(0, 1fr); }
-    .side.files { display: none; }
-    .bar-form { flex: 1 1 100%; order: 3; }
-    .progress { margin-left: 0; }
+    .layout { grid-template-columns: 230px minmax(0, 1fr); }
+    .side .files-head, .side .files { display: none; }
   }
 </style>
 <body class="theme-__THEME__">
@@ -958,22 +965,24 @@ const page = `<!doctype html>
     <label>theme <select name="theme" onchange="this.form.submit()">__THEME_OPTS__</select></label>
     <label>width <input name="width" type="number" min="__WMIN__" max="__WMAX__" step="10" value="__WIDTH__" onchange="this.form.submit()"> <span class="unit">ch</span></label>
   </form>
-  <div class="progress" id="progress">
-    <span class="progress-text"></span>
-    <span class="progress-track"><span class="progress-fill"></span></span>
-  </div>
 </header>
 <div class="layout">
-  <nav class="side commits" aria-label="Commits">
+  <nav class="side" aria-label="Commits and files">
+    <div class="review-box" id="progress">
+      <div class="review-head">Review</div>
+      <div class="review-row">
+        <span class="progress-text"></span>
+        <span class="progress-track"><span class="progress-fill"></span></span>
+      </div>
+    </div>
     <div class="side-head">Commits</div>
     __SIDEBAR__
-  </nav>
-  <nav class="side files" aria-label="Files">
-    <div class="side-head">Files</div>
-    __MSGS____FILETREE__
+    <div class="side-head files-head">Files</div>
+    <div class="files">__FILETREE__</div>
   </nav>
   <main class="main">
     <h1>__TITLE__</h1>
+    __MSGS__
     __BODY__
   </main>
 </div>
@@ -996,8 +1005,17 @@ const page = `<!doctype html>
     for (var i = 0; i < total; i++) {
       if (links[i].textContent.trim() === "unreview") { done++; }
     }
-    if (total === 0) { el.style.display = "none"; return; }
+    var filesHead = document.querySelector(".files-head");
+    var files = document.querySelector(".files");
+    if (total === 0) {
+      el.style.display = "none";
+      if (filesHead) { filesHead.style.display = "none"; }
+      if (files) { files.style.display = "none"; }
+      return;
+    }
     el.style.display = "";
+    if (filesHead) { filesHead.style.display = ""; }
+    if (files) { files.style.display = ""; }
     el.querySelector(".progress-text").textContent = done + " / " + total + " reviewed";
     el.querySelector(".progress-fill").style.width = (done / total * 100) + "%";
   }
@@ -1012,7 +1030,7 @@ const page = `<!doctype html>
         var head = a.parentElement;
         var done = head.classList.toggle("done");
         var panel = head.nextElementSibling;
-        if (panel) { panel.classList.toggle("done", done); }
+        if (panel) { panel.classList.toggle("collapsed", done); }
         var tree = document.querySelector('.files a[href="#' + head.id + '"]');
         if (tree) { tree.classList.toggle("done", done); }
         a.textContent = done ? "unreview" : "reviewed";
