@@ -1074,6 +1074,23 @@ func refLabel(s string) string {
 	return shortRef(s)
 }
 
+// Positional args are refs. A path that exists on disk is a misuse of -dir:
+// it would only surface git's raw error in the error card, so reject it.
+// Unknown refs are left as-is.
+func validatePositional(arg string) error {
+	if _, err := git("rev-parse", "--verify", arg+"^{commit}"); err == nil {
+		return nil
+	}
+	fi, err := os.Stat(arg)
+	if err != nil {
+		return nil
+	}
+	if fi.IsDir() {
+		return fmt.Errorf("%s is a directory, not a ref; use -dir DIR to serve another repository", arg)
+	}
+	return fmt.Errorf("%s is a file, not a ref", arg)
+}
+
 // resolveRef expands a short hash to its full form; worktree, index and HEAD
 // pass through unchanged. An unknown ref is left as-is — the diff will fail
 // and the error card says why.
@@ -1728,6 +1745,13 @@ func main() {
 		os.Exit(1)
 	}
 	root = strings.TrimSpace(string(out))
+
+	for _, s := range positional {
+		if err := validatePositional(s); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 
 	rev, rev2 := "HEAD", "worktree"
 	if len(positional) > 0 {
