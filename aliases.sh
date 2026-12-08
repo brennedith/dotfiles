@@ -97,3 +97,28 @@ function npmi() {
   fi
 }
 alias rnpm="rm -fr node_modules; npmi"
+
+# Append the source line for this file to ~/.zshrc
+function sync-aliases() {
+  local self="${1:-}"
+  if [ -z "$self" ]; then
+    if [ -n "${BASH_SOURCE[0]:-}" ]; then
+      self="${BASH_SOURCE[0]}"
+    else
+      self="${(%):-%x}"
+    fi
+  fi
+  self="$(cd -- "$(dirname -- "$self")" && pwd)/$(basename -- "$self")"
+  local zshrc="$HOME/.zshrc"
+  if [ ! -f "$zshrc" ]; then
+    echo "no .zshrc at $zshrc"
+    return 1
+  fi
+  local line="source \"$self\""
+  if grep -qF "$line" "$zshrc"; then
+    echo "already in $zshrc: $line"
+    return 0
+  fi
+  printf '%s\n' "$line" >> "$zshrc"
+  echo "appended to $zshrc: $line"
+}
