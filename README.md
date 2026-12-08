@@ -11,7 +11,8 @@ REV defaults to HEAD; REV2 defaults to the worktree (unstaged). Pass two
 sides to diff them, e.g. `gdifft HEAD HEAD~1`. In the browser, both selects
 take any commit, HEAD, the index (staged) or the worktree (unstaged), and the
 swap button exchanges the two sides. Review state persists in the repo's git
-dir and never enters the worktree.
+dir and never enters the worktree. It is keyed by the content of the diff
+(git patch-id), so it survives a rebase that does not change the diff.
 
 The commit list shows the 500 newest commits; `-commits N` changes that and
 `-commits -1` shows total history.
