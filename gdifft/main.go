@@ -1,6 +1,6 @@
 // Serve difftastic's terminal output for git changes over a local HTTP server.
 //
-// The program starts a server; -open also opens a browser. Every request re-renders
+// The program starts a server and opens a browser. Every request re-renders
 // the diff server-side: query params pick the two sides (rev/rev2), difftastic's
 // wrap width, and the theme (dracula/alucard), which drives both difftastic's
 // palette and the page theme. Header controls are a plain GET form, so each
@@ -10,14 +10,12 @@
 //
 //	gdifft                  # serve the repo in the current directory
 //	gdifft <git-dir>        # serve that repo (relative or absolute)
-//	gdifft -open            # open the URL in a browser
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -82,6 +80,7 @@ type refEntry struct{ value, label string }
 
 type commitInfo struct {
 	hash, parent, label string
+	subject             string
 	files               []string
 }
 
@@ -256,7 +255,8 @@ func loadCommits() {
 			}
 			commits = append(commits, commitInfo{
 				hash: parts[1], parent: parent,
-				label: parts[1][:7] + " " + parts[3],
+				subject: parts[3],
+				label:   parts[1][:7] + " " + parts[3],
 			})
 			cur = &commits[len(commits)-1]
 		} else if line != "" && cur != nil {
@@ -367,14 +367,15 @@ func sidebar(rev, rev2 string, width int, themeName string) string {
 		if done {
 			classes = append(classes, "done")
 		}
-		cls := ""
+		cls := ` class="commit"`
 		if len(classes) > 0 {
-			cls = ` class="` + strings.Join(classes, " ") + `"`
+			cls = ` class="commit ` + strings.Join(classes, " ") + `"`
 		}
 		q := "rev=" + urlQuote(c.parent, true) + "&rev2=" + urlQuote(c.hash, true) +
 			"&width=" + strconv.Itoa(width) + "&theme=" + urlQuote(themeName, true)
-		items = append(items, fmt.Sprintf(`<a href="/?%s" data-commit="%s"%s>%s</a>`,
-			q, c.hash, cls, pyEscape(c.label)))
+		items = append(items, fmt.Sprintf(
+			`<a href="/?%s" data-commit="%s"%s><span class="hash">%s</span><span class="subj">%s</span></a>`,
+			q, c.hash, cls, pyEscape(c.hash[:7]), pyEscape(c.subject)))
 	}
 	return strings.Join(items, "")
 }
@@ -515,11 +516,12 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 		}
 	}
 	if errMsg != "" {
-		return fmt.Sprintf(`<p class="error">%s</p>`, pyEscape(errMsg))
+		return fmt.Sprintf(`<div class="error-card">%s</div>`, pyEscape(errMsg))
 	}
 	if len(files) == 0 {
-		return fmt.Sprintf("<p>No changed files (%s vs %s).</p>",
-			pyEscape(rev), pyEscape(rev2))
+		return fmt.Sprintf(
+			`<div class="empty-card"><span class="empty-icon">&#10003;</span><p>No changed files (%s vs %s).</p></div>`,
+			pyEscape(shortRef(rev)), pyEscape(shortRef(rev2)))
 	}
 	seen := reviewedCopy(rev2)
 	paths := make([]string, len(files))
@@ -531,7 +533,7 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 	var out []string
 	tmpdir, err := os.MkdirTemp("", "difft")
 	if err != nil {
-		return fmt.Sprintf(`<p class="error">%s</p>`, pyEscape(err.Error()))
+		return fmt.Sprintf(`<div class="error-card">%s</div>`, pyEscape(err.Error()))
 	}
 	defer os.RemoveAll(tmpdir)
 	for i, f := range files {
@@ -583,7 +585,7 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 			if txt == "" {
 				txt = strings.TrimSpace(stdout.String())
 			}
-			out = append(out, head+fmt.Sprintf(`<p class="error">%s</p>`, pyEscape(txt)))
+			out = append(out, head+fmt.Sprintf(`<div class="error-line">%s</div>`, pyEscape(txt)))
 		} else {
 			out = append(out, head+fmt.Sprintf(
 				`<pre class="term%s" style="width:%dch">%s</pre>`,
@@ -600,10 +602,10 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 			dele += *f.deleted
 		}
 	}
-	return fmt.Sprintf("<p>%d changed file(s) &mdash; %s vs %s &mdash; difftastic took %.2fs</p>",
-		len(files), pyEscape(rev), pyEscape(rev2), dt) +
-		fmt.Sprintf(`<p class="sum"><span class="add">+%d</span> `+
-			`<span class="del">&minus;%d</span></p>`, add, dele) +
+	return fmt.Sprintf(`<div class="stats"><span class="stat-chip">%d changed file(s) &middot; took %.2fs</span>`+
+		`<span class="stat-chip add">+%d</span>`+
+		`<span class="stat-chip del">&minus;%d</span></div>`,
+		len(files), dt, add, dele) +
 		strings.Join(out, "")
 }
 
@@ -707,7 +709,7 @@ func (n *treeNode) render(depth int, done map[string]bool) string {
 		}
 		badge := fmt.Sprintf(`<span class="st st%s">%s</span>`,
 			pyEscape(l.status), pyEscape(l.status))
-		out = append(out, fmt.Sprintf(`<a href="#f%d"%s style="%s">%s %s</a>`,
+		out = append(out, fmt.Sprintf(`<a href="#f%d"%s style="%s"><span class="fname">%s</span>%s</a>`,
 			l.i, cls, pad, pyEscape(name), badge))
 	}
 	return strings.Join(out, "")
@@ -724,6 +726,20 @@ func options(entries []refEntry, current string) string {
 			pyEscape(e.value), sel, pyEscape(e.label))
 	}
 	return b.String()
+}
+
+// shortRef trims a full git hash to its short form; anything else (worktree,
+// index, branch names) is returned unchanged.
+func shortRef(s string) string {
+	if len(s) < 7 {
+		return s
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return s
+		}
+	}
+	return s[:7]
 }
 
 // pyEscape matches Python's html.escape(s, quote=True) byte for byte.
@@ -755,100 +771,236 @@ func urlQuote(s string, plus bool) string {
 
 const page = `<!doctype html>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>__TITLE__</title>
 <style>
-  body { margin: 0; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
-  body.theme-dracula { --bg:#282a36; --fg:#f8f8f2; --muted:#6272a4;
-                       --border:#44475a; --error:#ff5555;
-                       --add:#50fa7b; --del:#ff5555; --mod:#ffb86c; }
-  body.theme-alucard { --bg:#fffbeb; --fg:#1f1f1f; --muted:#6c664b;
-                       --border:#cfcfde; --error:#cb3a2a;
-                       --add:#14710a; --del:#cb3a2a; --mod:#846e15; }
-  body { background: var(--bg); color: var(--fg); }
-  .bar { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap;
-         gap: 14px; align-items: center; padding: 10px 16px; background: var(--bg);
-         border-bottom: 1px solid var(--border); font: 12px system-ui; }
-  .bar label { color: var(--muted); display: flex; gap: 6px; align-items: center; }
-  .bar select, .bar input { font: 12px ui-monospace, Menlo, monospace; color: var(--fg);
-         background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
-         padding: 2px 6px; }
-  .bar select[name="rev"], .bar select[name="rev2"] { max-width: 36ch; }
-  h1 { font: 600 15px system-ui; margin: 16px 16px 4px; }
-  h2 { font: 600 14px system-ui; margin: 22px 16px 6px;
-       scroll-margin-top: calc(var(--barh, 44px) + 44px); }
-  h2.head { position: sticky; top: var(--barh, 44px); z-index: 1;
-            background: var(--bg); padding: 6px 0 4px; }
-  p { margin: 8px 16px; }
-  .error { color: var(--error); }
-  .layout { display: flex; min-height: 100vh; }
-  .side { flex: 0 0 260px; position: sticky; top: 0; height: 100vh;
-          overflow-y: auto; border-right: 1px solid var(--border);
-          padding: 10px 0; }
-  .side a { display: block; padding: 3px 14px; color: var(--fg);
-            text-decoration: none; white-space: nowrap; overflow: hidden;
-            text-overflow: ellipsis; font-size: 12px; }
-  .side a:hover { background: var(--border); }
-  .side a.cur { background: var(--border); font-weight: 600; }
-  .done { opacity: .4; }
-  .rev { font: 11px system-ui; color: var(--muted); text-decoration: none;
-         border: 1px solid var(--border); border-radius: 6px; padding: 1px 7px; }
-  .rev:hover { color: var(--fg); }
-  .files { flex: 0 0 220px; border-right: 1px solid var(--border); }
-  .msgs { padding: 10px 12px; border-bottom: 1px solid var(--border);
-          max-height: 40vh; overflow-y: auto; }
-  .msg { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap;
-         margin-bottom: 8px; }
+  :root {
+    --barh: 57px;
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  body.theme-dracula {
+    --bg: #13131b; --panel: #1b1b26; --panel2: #17171f; --border: #2b2b3c;
+    --fg: #e9e9f5; --muted: #8f92a8;
+    --accent: #a78bfa; --accent-dim: rgba(167, 139, 250, .16);
+    --add: #4ade80; --del: #fb7185; --mod: #fbbf24; --error: #fb7185;
+    --code-bg: #0f0f17;
+    --shadow: 0 1px 2px rgba(0,0,0,.4), 0 10px 28px rgba(0,0,0,.28);
+    --track: #262633;
+  }
+  body.theme-alucard {
+    --bg: #f6f2e9; --panel: #ffffff; --panel2: #fbf8f1; --border: #e6dfcb;
+    --fg: #2b2619; --muted: #6f6a58;
+    --accent: #644ac9; --accent-dim: rgba(100, 74, 201, .13);
+    --add: #14710a; --del: #cb3a2a; --mod: #846e15; --error: #cb3a2a;
+    --code-bg: #fffdf6;
+    --shadow: 0 1px 2px rgba(90,70,20,.08), 0 10px 28px rgba(90,70,20,.10);
+    --track: #e9e2d0;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 14px/1.5 var(--sans);
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+  .bar {
+    position: sticky; top: 0; z-index: 20;
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 10px 18px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font: 700 15px var(--sans); letter-spacing: -.01em; white-space: nowrap; }
+  .logo {
+    width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center;
+    background: var(--accent); color: #12101c;
+    font: 700 12px var(--mono);
+    box-shadow: 0 0 0 1px rgba(0,0,0,.15) inset;
+  }
+  .bar-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .bar label {
+    display: flex; align-items: center; gap: 6px; white-space: nowrap;
+    color: var(--muted); font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .07em;
+  }
+  .bar select, .bar input {
+    appearance: none; -webkit-appearance: none;
+    font: 12.5px var(--mono); color: var(--fg);
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 6px 10px; cursor: pointer;
+  }
+  .bar select {
+    padding-right: 26px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238f92a8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 9px center;
+  }
+  .bar select:hover, .bar input:hover { border-color: var(--accent); }
+  .bar select:focus, .bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
+  .bar select[name="rev"], .bar select[name="rev2"] { max-width: 38ch; }
+  .bar input[name="width"] { width: 62px; cursor: text; }
+  .bar .unit { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
+  .progress { display: flex; align-items: center; gap: 10px; margin-left: auto; white-space: nowrap; }
+  .progress-text { font-size: 11.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .progress-track { width: 96px; height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
+  .progress-fill { display: block; height: 100%; width: 0; background: var(--add); border-radius: 999px; transition: width .25s ease; }
+
+  .layout { display: grid; grid-template-columns: 262px 236px minmax(0, 1fr); align-items: start; }
+  .side {
+    position: sticky; top: var(--barh); height: calc(100vh - var(--barh));
+    overflow-y: auto; border-right: 1px solid var(--border);
+    background: var(--panel2);
+  }
+  .side-head {
+    position: sticky; top: 0; z-index: 2;
+    padding: 12px 16px 8px; font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .09em; color: var(--muted);
+    background: color-mix(in srgb, var(--panel2) 88%, transparent);
+    backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  }
+  .side.commits { background: var(--panel2); }
+  .side.files { background: var(--panel); }
+
+  .side a.commit {
+    display: flex; align-items: center; gap: 9px; margin: 2px 8px;
+    padding: 7px 10px; border-radius: 9px; color: var(--fg); text-decoration: none;
+    font-size: 12.5px; transition: background .12s ease;
+  }
+  .side a.commit:hover { background: var(--accent-dim); }
+  .side a.commit.cur { background: var(--accent-dim); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent); }
+  .side a.commit.done { opacity: .55; }
+  .side a.commit.done::after { content: "\2713"; margin-left: auto; color: var(--add); font-weight: 700; }
+  .side a.commit .hash { font: 600 11px var(--mono); color: var(--accent); background: var(--accent-dim); border-radius: 5px; padding: 2px 5px; flex: 0 0 auto; }
+  .side a.commit .subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .msgs { padding: 2px 16px 12px; border-bottom: 1px solid var(--border); max-height: 38vh; overflow-y: auto; }
+  .msgs::before { content: "Messages"; display: block; margin-bottom: 8px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--muted); }
+  .msg { font-size: 12px; overflow-wrap: anywhere; white-space: pre-wrap; margin-bottom: 10px; color: var(--fg); border-left: 2px solid var(--border); padding-left: 9px; }
   .msg:last-child { margin-bottom: 0; }
-  .st { font-size: 10px; font-weight: 600; }
-  .stA { color: var(--add); }
-  .stD { color: var(--del); }
-  .stM { color: var(--mod); }
-  .stT { color: var(--muted); }
-  .cnt { font-size: 11px; font-weight: 400; }
-  .cnt .add { color: var(--add); }
-  .cnt .del { color: var(--del); }
-  .cnt .add::after { content: " "; }
-  p.sum { margin: 0 16px 8px; font-size: 12px; }
-  p.sum .add { color: var(--add); }
-  p.sum .del { color: var(--del); }
-  .files .dir { display: block; padding: 3px 12px; color: var(--muted);
-                white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-                font-size: 12px; }
-  .files a { padding-right: 8px; }
-  .main { flex: 1; min-width: 0; }
-  pre.term { margin: 0 16px 10px; padding: 12px; border: 1px solid var(--border);
-             border-radius: 8px; overflow-x: auto;
-             max-width: calc(100% - 32px); box-sizing: border-box;
-             background: var(--bg); color: var(--fg);
-             font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  .files .dir { display: block; padding: 8px 16px 3px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .files a { display: flex; align-items: center; gap: 8px; margin: 2px 8px; padding: 6px 10px; border-radius: 8px; color: var(--fg); text-decoration: none; font: 12.5px var(--mono); transition: background .12s ease; }
+  .files a:hover { background: var(--accent-dim); }
+  .files a.done { opacity: .5; }
+  .files a.done::after { content: "\2713"; margin-left: auto; color: var(--add); }
+  .files a .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .st { font-size: 10px; font-weight: 800; border-radius: 5px; padding: 1px 6px; flex: 0 0 auto; letter-spacing: .03em; }
+  .stA { color: var(--add); background: color-mix(in srgb, var(--add) 15%, transparent); }
+  .stD { color: var(--del); background: color-mix(in srgb, var(--del) 15%, transparent); }
+  .stM { color: var(--mod); background: color-mix(in srgb, var(--mod) 15%, transparent); }
+  .stT { color: var(--muted); background: color-mix(in srgb, var(--muted) 15%, transparent); }
+
+  .main { min-width: 0; padding: 0 22px 48px; }
+  .main h1 { font: 700 21px/1.25 var(--sans); letter-spacing: -.02em; margin: 22px 0 12px; }
+
+  .stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
+  .stat-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 4px 13px; font-size: 12px; font-weight: 600; color: var(--fg); }
+  .stat-chip.add { color: var(--add); }
+  .stat-chip.del { color: var(--del); }
+  .stat-chip.muted { color: var(--muted); font-weight: 500; }
+
+  .main h2 {
+    position: sticky; top: calc(var(--barh) + 10px); z-index: 10;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    font: 600 13.5px var(--sans); margin: 22px 0 10px; padding: 9px 14px;
+    background: color-mix(in srgb, var(--panel) 86%, transparent);
+    backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--border); border-radius: var(--radius);
+    scroll-margin-top: calc(var(--barh) + 70px);
+    box-shadow: var(--shadow);
+  }
+  .main h2 .path { font: 600 13px var(--mono); color: var(--fg); word-break: break-all; }
+  .main h2 .cnt { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .main h2 .cnt .add { color: var(--add); font-weight: 700; }
+  .main h2 .cnt .del { color: var(--del); font-weight: 700; }
+  .main h2 .cnt .add::after { content: " "; }
+  .main h2.done .rev { color: var(--add); border-color: color-mix(in srgb, var(--add) 45%, transparent); background: color-mix(in srgb, var(--add) 12%, transparent); }
+  .main h2.done .rev::before { content: "\2713 "; }
+  .main h2.done .path, .main h2.done .cnt { opacity: .55; }
+  .main h2.done pre.term { opacity: .55; }
+
+  .rev { font: 600 11px var(--sans); color: var(--muted); text-decoration: none; background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 4px 13px; margin-left: auto; transition: all .15s ease; }
+  .rev:hover { color: var(--fg); border-color: var(--accent); }
+
+  pre.term {
+    margin: 0 0 4px; padding: 14px 16px; max-width: 100%;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    overflow-x: auto; background: var(--code-bg);
+    box-shadow: var(--shadow);
+    font: 12.5px/1.55 var(--mono); color: var(--fg);
+  }
+  .error-card { margin: 4px 0 12px; border: 1px solid color-mix(in srgb, var(--error) 40%, transparent); background: color-mix(in srgb, var(--error) 10%, transparent); color: var(--error); border-radius: var(--radius); padding: 14px 16px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .error-line { border-left: 3px solid var(--error); background: color-mix(in srgb, var(--error) 8%, transparent); color: var(--error); border-radius: 6px; padding: 10px 12px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 8px; }
+  .empty-card { margin: 10px 0 12px; border: 1px dashed var(--border); border-radius: var(--radius); padding: 52px 24px; text-align: center; color: var(--muted); }
+  .empty-card p { margin: 10px 0 0; font-size: 13.5px; }
+  .empty-icon { display: block; font-size: 30px; color: var(--add); }
+
+  .side::-webkit-scrollbar, .files::-webkit-scrollbar, .main::-webkit-scrollbar, pre.term::-webkit-scrollbar, .msgs::-webkit-scrollbar { width: 10px; height: 10px; }
+  .side::-webkit-scrollbar-thumb, .files::-webkit-scrollbar-thumb, .main::-webkit-scrollbar-thumb, pre.term::-webkit-scrollbar-thumb, .msgs::-webkit-scrollbar-thumb { background: var(--border); border-radius: 999px; border: 2px solid transparent; background-clip: content-box; }
+  .side::-webkit-scrollbar-track, .files::-webkit-scrollbar-track, pre.term::-webkit-scrollbar-track, .msgs::-webkit-scrollbar-track { background: transparent; }
+
+  @media (max-width: 980px) {
+    .layout { grid-template-columns: 220px minmax(0, 1fr); }
+    .side.files { display: none; }
+    .bar-form { flex: 1 1 100%; order: 3; }
+    .progress { margin-left: 0; }
+  }
 </style>
 <body class="theme-__THEME__">
+<header class="bar">
+  <div class="brand"><span class="logo">&gt;_</span><span>gdifft</span></div>
+  <form class="bar-form" method="get">
+    <label>from <select name="rev" onchange="this.form.submit()">__REV_OPTS__</select></label>
+    <label>to <select name="rev2" onchange="this.form.submit()">__REV2_OPTS__</select></label>
+    <label>theme <select name="theme" onchange="this.form.submit()">__THEME_OPTS__</select></label>
+    <label>width <input name="width" type="number" min="__WMIN__" max="__WMAX__" step="10" value="__WIDTH__" onchange="this.form.submit()"> <span class="unit">ch</span></label>
+  </form>
+  <div class="progress" id="progress">
+    <span class="progress-text"></span>
+    <span class="progress-track"><span class="progress-fill"></span></span>
+  </div>
+</header>
 <div class="layout">
-<nav class="side">__SIDEBAR__</nav>
-<nav class="side files">__MSGS____FILETREE__</nav>
-<div class="main">
-<form class="bar" method="get">
-  <label>from <select name="rev" onchange="this.form.submit()">__REV_OPTS__</select></label>
-  <label>to <select name="rev2" onchange="this.form.submit()">__REV2_OPTS__</select></label>
-  <label>theme <select name="theme" onchange="this.form.submit()">__THEME_OPTS__</select></label>
-  <label>width <input name="width" type="number" min="__WMIN__" max="__WMAX__"
-         step="10" value="__WIDTH__" onchange="this.form.submit()"> ch</label>
-</form>
-<h1>__TITLE__</h1>
-__BODY__
-</div>
+  <nav class="side commits" aria-label="Commits">
+    <div class="side-head">Commits</div>
+    __SIDEBAR__
+  </nav>
+  <nav class="side files" aria-label="Files">
+    <div class="side-head">Files</div>
+    __MSGS____FILETREE__
+  </nav>
+  <main class="main">
+    <h1>__TITLE__</h1>
+    __BODY__
+  </main>
 </div>
 <script>
 (function () {
   function setBarH() {
     var bar = document.querySelector(".bar");
     if (bar) {
-      document.documentElement.style.setProperty("--barh",
-                                                  bar.offsetHeight + "px");
+      document.documentElement.style.setProperty("--barh", bar.offsetHeight + "px");
     }
   }
   setBarH();
   window.addEventListener("resize", setBarH);
+
+  function updateProgress() {
+    var el = document.getElementById("progress");
+    if (!el) { return; }
+    var links = document.querySelectorAll("a.rev");
+    var total = links.length, done = 0;
+    for (var i = 0; i < total; i++) {
+      if (links[i].textContent.trim() === "unreview") { done++; }
+    }
+    if (total === 0) { el.style.display = "none"; return; }
+    el.style.display = "";
+    el.querySelector(".progress-text").textContent = done + " / " + total + " reviewed";
+    el.querySelector(".progress-fill").style.width = (done / total * 100) + "%";
+  }
 
   document.addEventListener("click", function (e) {
     var a = e.target.closest("a.rev");
@@ -865,16 +1017,17 @@ __BODY__
         if (tree) { tree.classList.toggle("done", done); }
         a.textContent = done ? "unreview" : "reviewed";
         if (j.commit_done !== null && j.commit) {
-          var c = document.querySelector(
-            '.side a[data-commit="' + j.commit + '"]');
+          var c = document.querySelector('.side a[data-commit="' + j.commit + '"]');
           if (c) { c.classList.toggle("done", j.commit_done); }
         }
+        updateProgress();
       });
   });
+
+  updateProgress();
 })();
 </script>
-</body>
-`
+</body>`
 
 func handler(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -939,7 +1092,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	}
 	width = max(widthMin, min(widthMax, width))
 
-	title := pyEscape("difftastic — " + rev + " vs " + rev2)
+	title := pyEscape("difftastic — " + shortRef(rev) + " vs " + shortRef(rev2))
 	files, ferr := changedFiles(rev, rev2)
 	themeOpts := make([]refEntry, len(themes))
 	for i, t := range themes {
@@ -965,11 +1118,9 @@ func handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	open := flag.Bool("open", false, "open the URL in a browser")
-	flag.Parse()
-	if flag.NArg() > 0 {
-		if err := os.Chdir(flag.Arg(0)); err != nil {
-			fmt.Fprintf(os.Stderr, "no such directory: %s\n", flag.Arg(0))
+	if len(os.Args) > 1 {
+		if err := os.Chdir(os.Args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "no such directory: %s\n", os.Args[1])
 			os.Exit(1)
 		}
 	}
@@ -994,12 +1145,10 @@ func main() {
 	url := fmt.Sprintf("http://127.0.0.1:%d/", ln.Addr().(*net.TCPAddr).Port)
 	fmt.Printf("difftastic serving %s in %s (Ctrl-C to stop)\n", url, root)
 
-	if *open {
-		opener := "xdg-open"
-		if runtime.GOOS == "darwin" {
-			opener = "open"
-		}
-		exec.Command(opener, url).Run()
+	opener := "xdg-open"
+	if runtime.GOOS == "darwin" {
+		opener = "open"
 	}
+	exec.Command(opener, url).Run()
 	http.Serve(ln, http.HandlerFunc(handler))
 }
