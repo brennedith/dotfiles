@@ -377,6 +377,29 @@ func TestResolveRef(t *testing.T) {
 	}
 }
 
+func TestValidatePositional(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+
+	subdir := filepath.Join(root, "subdir")
+	if err := os.MkdirAll(subdir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, in := range []string{"subdir", filepath.Join(root, "subdir"), "a.txt", filepath.Join(root, "a.txt")} {
+		if err := validatePositional(in); err == nil {
+			t.Errorf("validatePositional(%q) = nil, want error", in)
+		}
+	}
+
+	for _, in := range []string{"HEAD", "no-such-ref"} {
+		if err := validatePositional(in); err != nil {
+			t.Errorf("validatePositional(%q) = %v, want nil", in, err)
+		}
+	}
+}
+
 func TestChangedFilesUnstaged(t *testing.T) {
 	chdirRepo(t)
 	writeFile(t, "a.txt", "one\ntwo\n")
