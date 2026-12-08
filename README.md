@@ -1,0 +1,26 @@
+# gdifft
+
+Serve difftastic's terminal output for git changes over a local HTTP server.
+
+## Usage
+
+    gdifft                  # serve the repo in the current directory
+    gdifft [-dir DIR] [REV [REV2]]
+
+REV defaults to HEAD; REV2 defaults to the worktree (unstaged). Pass two
+sides to diff them, e.g. `gdifft HEAD HEAD~1`. In the browser, both selects
+take any commit, HEAD, the index (staged) or the worktree (unstaged), and the
+swap button exchanges the two sides. Review state persists in the repo's git
+dir and never enters the worktree.
+
+## Build
+
+    cd gdifft && go build -o gdifft .
+
+## Test
+
+    cd gdifft && go test ./...
+
+## License
+
+WTFPL — see [LICENSE](LICENSE).

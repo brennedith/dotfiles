@@ -1,0 +1,444 @@
+package main
+
+import (
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %s", strings.Join(args, " "), out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// chdirRepo chdirs into a fresh temp repo and restores the cwd afterwards. The
+// git helper runs in the process cwd, so tests must chdir, not just set root.
+func chdirRepo(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	oldRoot := root
+	root = tmp
+	t.Cleanup(func() {
+		os.Chdir(oldWd)
+		root = oldRoot
+	})
+	gitIn(t, tmp, "init", "-q")
+	gitIn(t, tmp, "config", "user.email", "test@example.com")
+	gitIn(t, tmp, "config", "user.name", "Test")
+	gitIn(t, tmp, "config", "commit.gpgsign", "false")
+	return tmp
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	full := filepath.Join(root, path)
+	if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func commitAll(t *testing.T, msg string) {
+	t.Helper()
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-q", "-m", msg)
+}
+
+func intPtr(n int) *int { return &n }
+
+func TestShortRef(t *testing.T) {
+	cases := map[string]string{
+		"1234567890abcdef1234567890abcdef12345678": "1234567",
+		"HEAD":        "HEAD",
+		"worktree":    "worktree",
+		"1a2b3c":      "1a2b3c",
+		"deadbeef":    "deadbee",
+		"branch-name": "branch-name",
+	}
+	for in, want := range cases {
+		if got := shortRef(in); got != want {
+			t.Errorf("shortRef(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestRefLabel(t *testing.T) {
+	if got := refLabel("worktree"); got != "unstaged" {
+		t.Errorf("refLabel(worktree) = %q, want unstaged", got)
+	}
+	if got := refLabel("index"); got != "staged" {
+		t.Errorf("refLabel(index) = %q, want staged", got)
+	}
+	if got := refLabel("HEAD"); got != "HEAD" {
+		t.Errorf("refLabel(HEAD) = %q, want HEAD", got)
+	}
+	if got := refLabel("1234567890abcdef1234567890abcdef12345678"); got != "1234567" {
+		t.Errorf("refLabel(hash) = %q, want 1234567", got)
+	}
+}
+
+func TestPyEscape(t *testing.T) {
+	got := pyEscape(`a<b>&"'`)
+	want := "a&lt;b&gt;&amp;&quot;&#x27;"
+	if got != want {
+		t.Errorf("pyEscape = %q, want %q", got, want)
+	}
+}
+
+func TestURLQuote(t *testing.T) {
+	if got := urlQuote("a b/c", true); got != "a+b%2Fc" {
+		t.Errorf("urlQuote(plus) = %q, want a+b%%2Fc", got)
+	}
+	if got := urlQuote("a b/c", false); got != "a%20b/c" {
+		t.Errorf("urlQuote(raw) = %q, want a%%20b/c", got)
+	}
+}
+
+func TestLowerSort(t *testing.T) {
+	names := []string{"Bravo", "alpha", "Charlie"}
+	lowerSort(names)
+	want := []string{"alpha", "Bravo", "Charlie"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("lowerSort = %v, want %v", names, want)
+	}
+}
+
+func TestOptions(t *testing.T) {
+	entries := []refEntry{
+		{"HEAD", "HEAD"},
+		{"abc123", `a"b`},
+	}
+	got := options(entries, "abc123")
+	if !strings.Contains(got, `value="abc123" selected`) {
+		t.Errorf("selected option missing: %s", got)
+	}
+	if strings.Contains(got, `value="HEAD" selected`) {
+		t.Errorf("HEAD should not be selected: %s", got)
+	}
+	if !strings.Contains(got, `a&quot;b`) {
+		t.Errorf("label should be escaped: %s", got)
+	}
+}
+
+func TestBuildTreeFlattenTree(t *testing.T) {
+	files := []fileInfo{
+		{path: "a/b/c.txt"},
+		{path: "a/x.txt"},
+		{path: "z.txt"},
+	}
+	var items []treeItem
+	flattenTree(buildTree(files), 0, &items)
+	if len(items) != 5 {
+		t.Fatalf("got %d items, want 5", len(items))
+	}
+	if !items[0].dir || items[0].name != "a/" {
+		t.Errorf("item 0 = %+v, want dir a/", items[0])
+	}
+	if !items[1].dir || items[1].name != "b/" {
+		t.Errorf("item 1 = %+v, want dir b/", items[1])
+	}
+	if items[2].dir || items[2].leaf.name != "c.txt" || items[2].depth != 2 {
+		t.Errorf("item 2 = %+v, want file c.txt at depth 2", items[2])
+	}
+	if items[3].dir || items[3].leaf.name != "x.txt" || items[3].depth != 1 {
+		t.Errorf("item 3 = %+v, want file x.txt at depth 1", items[3])
+	}
+	if items[4].dir || items[4].leaf.name != "z.txt" || items[4].depth != 0 {
+		t.Errorf("item 4 = %+v, want file z.txt at depth 0", items[4])
+	}
+}
+
+func TestFileTree(t *testing.T) {
+	files := []fileInfo{
+		{path: "src/a.txt", status: "M", added: intPtr(2), deleted: intPtr(1)},
+		{path: "z.txt", status: "A", added: intPtr(3), deleted: intPtr(0)},
+	}
+	oldReviewed := reviewed
+	reviewed = map[string]map[string]bool{"worktree": {"z.txt": true}}
+	t.Cleanup(func() { reviewed = oldReviewed })
+
+	got := fileTree(files, "worktree")
+	if !strings.Contains(got, `<a href="#f0"`) {
+		t.Errorf("missing f0 link: %s", got)
+	}
+	if !strings.Contains(got, `<a href="#f1"`) {
+		t.Errorf("missing f1 link: %s", got)
+	}
+	if !strings.Contains(got, `st stA`) {
+		t.Errorf("missing A badge: %s", got)
+	}
+	if !strings.Contains(got, `class="done"`) {
+		t.Errorf("reviewed file should be marked done: %s", got)
+	}
+	if !strings.Contains(got, `+3`) {
+		t.Errorf("missing count: %s", got)
+	}
+}
+
+func TestSectionHead(t *testing.T) {
+	f := fileInfo{path: "a.txt", status: "M", added: intPtr(2), deleted: intPtr(1)}
+	got := sectionHead(0, f, false, "HEAD", "worktree", "/")
+	if !strings.Contains(got, `id="f0"`) {
+		t.Errorf("missing anchor id: %s", got)
+	}
+	if !strings.Contains(got, "reviewed") {
+		t.Errorf("missing reviewed label: %s", got)
+	}
+	if !strings.Contains(got, "/toggle?rev2=worktree") || !strings.Contains(got, "path=a.txt") {
+		t.Errorf("missing toggle link: %s", got)
+	}
+	if !strings.Contains(got, `class="head"`) {
+		t.Errorf("missing head class: %s", got)
+	}
+
+	done := sectionHead(0, f, true, "HEAD", "worktree", "/")
+	if !strings.Contains(done, "unreview") {
+		t.Errorf("done section should offer unreview: %s", done)
+	}
+	if !strings.Contains(done, `class="head done"`) {
+		t.Errorf("done section should carry the done class: %s", done)
+	}
+}
+
+func TestRefs(t *testing.T) {
+	oldCommits := commits
+	commits = []commitInfo{
+		{hash: "1111111111111111111111111111111111111111", label: "1111111 one"},
+		{hash: "2222222222222222222222222222222222222222", label: "2222222 two"},
+	}
+	t.Cleanup(func() { commits = oldCommits })
+
+	entries := refs()
+	if len(entries) != 5 {
+		t.Fatalf("got %d entries, want 5", len(entries))
+	}
+	if entries[0] != (refEntry{"worktree", "unstaged"}) {
+		t.Errorf("entry 0 = %+v", entries[0])
+	}
+	if entries[1] != (refEntry{"index", "staged"}) {
+		t.Errorf("entry 1 = %+v", entries[1])
+	}
+	if entries[2] != (refEntry{"HEAD", "HEAD"}) {
+		t.Errorf("entry 2 = %+v", entries[2])
+	}
+	if entries[3].value != "1111111111111111111111111111111111111111" {
+		t.Errorf("entry 3 = %+v", entries[3])
+	}
+	if entries[4].value != "2222222222222222222222222222222222222222" {
+		t.Errorf("entry 4 = %+v", entries[4])
+	}
+}
+
+func TestToggleReviewLoadReview(t *testing.T) {
+	chdirRepo(t)
+	oldReviewed := reviewed
+	loadReview()
+	t.Cleanup(func() { reviewed = oldReviewed })
+
+	toggleReview("worktree", "a.txt")
+	loadReview()
+	if !reviewed["worktree"]["a.txt"] {
+		t.Error("expected a.txt in the worktree bucket after toggle")
+	}
+	toggleReview("worktree", "a.txt")
+	loadReview()
+	if reviewed["worktree"]["a.txt"] {
+		t.Error("expected a.txt removed after second toggle")
+	}
+}
+
+func TestResolveRef(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+	full := gitIn(t, root, "rev-parse", "HEAD")
+
+	cases := map[string]string{
+		full[:7]:      full,
+		"worktree":    "worktree",
+		"index":       "index",
+		"HEAD":        "HEAD",
+		"no-such-ref": "no-such-ref",
+	}
+	for in, want := range cases {
+		if got := resolveRef(in); got != want {
+			t.Errorf("resolveRef(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestChangedFilesUnstaged(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\ntwo\n")
+	commitAll(t, "add a")
+	writeFile(t, "a.txt", "one\ntwo\nthree\n")
+	writeFile(t, "new_test.go", "package x\n\nfunc TestIt(t *testing.T) {}\n")
+
+	files, errMsg := changedFiles("HEAD", "worktree")
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	byPath := map[string]fileInfo{}
+	for _, f := range files {
+		byPath[f.path] = f
+	}
+	a, ok := byPath["a.txt"]
+	if !ok {
+		t.Fatal("a.txt missing from the diff")
+	}
+	if a.status != "M" {
+		t.Errorf("a.txt status = %q, want M", a.status)
+	}
+	if a.added == nil || *a.added != 1 {
+		t.Errorf("a.txt added = %v, want 1", a.added)
+	}
+	n, ok := byPath["new_test.go"]
+	if !ok {
+		t.Fatal("untracked file new_test.go missing from the diff")
+	}
+	if n.status != "A" {
+		t.Errorf("new_test.go status = %q, want A", n.status)
+	}
+	if n.added == nil || *n.added != 3 {
+		t.Errorf("new_test.go added = %v, want 3", n.added)
+	}
+	if n.deleted == nil || *n.deleted != 0 {
+		t.Errorf("new_test.go deleted = %v, want 0", n.deleted)
+	}
+}
+
+func TestChangedFilesStaged(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+	writeFile(t, "a.txt", "one\ntwo\n")
+	gitIn(t, root, "add", "a.txt")
+
+	files, errMsg := changedFiles("HEAD", "index")
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	if len(files) != 1 || files[0].path != "a.txt" {
+		t.Fatalf("got %+v, want a.txt only", files)
+	}
+	if files[0].status != "M" {
+		t.Errorf("a.txt status = %q, want M", files[0].status)
+	}
+
+	// untracked files are not part of the staged diff
+	writeFile(t, "untracked.txt", "hello\n")
+	files, errMsg = changedFiles("HEAD", "index")
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	for _, f := range files {
+		if f.path == "untracked.txt" {
+			t.Error("untracked file should not appear in the staged diff")
+		}
+	}
+}
+
+func TestChangedFilesBinaryUntracked(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+	full := filepath.Join(root, "blob.bin")
+	if err := os.WriteFile(full, []byte{0x00, 0x01, 0x02}, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, errMsg := changedFiles("HEAD", "worktree")
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	for _, f := range files {
+		if f.path == "blob.bin" {
+			if f.status != "A" {
+				t.Errorf("blob.bin status = %q, want A", f.status)
+			}
+			if f.added != nil {
+				t.Errorf("binary file should have no line count, got added=%d", *f.added)
+			}
+			return
+		}
+	}
+	t.Error("blob.bin missing from the diff")
+}
+
+func TestChangedFilesSameSide(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+	writeFile(t, "a.txt", "one\ntwo\n")
+
+	files, errMsg := changedFiles("worktree", "worktree")
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	if len(files) != 0 {
+		t.Errorf("worktree vs worktree should be empty, got %v", files)
+	}
+}
+
+func TestHandlerSmoke(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\ntwo\n")
+	commitAll(t, "add a")
+	writeFile(t, "a.txt", "one\ntwo\nthree\n")
+	writeFile(t, "new_test.go", "package x\n\nfunc TestIt(t *testing.T) {}\n")
+
+	full := gitIn(t, root, "rev-parse", "HEAD")
+	oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := commits, refsList, reviewed, defaultRev, defaultRev2
+	commits = []commitInfo{{hash: full, parent: full, subject: "add a", label: full[:7] + " add a", files: []string{"a.txt"}}}
+	defaultRev, defaultRev2 = "HEAD", "worktree"
+	reviewed = map[string]map[string]bool{}
+	refsList = refs()
+	t.Cleanup(func() {
+		commits, refsList, reviewed, defaultRev, defaultRev2 = oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+	})
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&theme=dracula&width=150", nil)
+	handler(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, "HEAD vs unstaged") {
+		t.Error("page should name the two sides")
+	}
+	if !strings.Contains(body, "new_test.go") {
+		t.Error("page should list the untracked file")
+	}
+	if !strings.Contains(body, `data-commit="worktree"`) {
+		t.Error("sidebar should carry the unstaged entry")
+	}
+	if !strings.Contains(body, `class="commit cur"`) {
+		t.Error("unstaged entry should be marked current")
+	}
+	if !strings.Contains(body, "add a") {
+		t.Error("sidebar should list the commit")
+	}
+}
+
+func TestMain(m *testing.M) {
+	os.Exit(m.Run())
+}
