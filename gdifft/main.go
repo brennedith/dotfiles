@@ -1,6 +1,6 @@
 // Serve difftastic's terminal output for git changes over a local HTTP server.
 //
-// The program starts a server and opens a browser. Every request re-renders
+// The program starts a server; -open also opens a browser. Every request re-renders
 // the diff server-side: query params pick the two sides (rev/rev2), difftastic's
 // wrap width, and the theme (dracula/alucard), which drives both difftastic's
 // palette and the page theme. Header controls are a plain GET form, so each
@@ -10,12 +10,14 @@
 //
 //	gdifft                  # serve the repo in the current directory
 //	gdifft <git-dir>        # serve that repo (relative or absolute)
+//	gdifft -open            # open the URL in a browser
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net"
@@ -963,9 +965,11 @@ func handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	if len(os.Args) > 1 {
-		if err := os.Chdir(os.Args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "no such directory: %s\n", os.Args[1])
+	open := flag.Bool("open", false, "open the URL in a browser")
+	flag.Parse()
+	if flag.NArg() > 0 {
+		if err := os.Chdir(flag.Arg(0)); err != nil {
+			fmt.Fprintf(os.Stderr, "no such directory: %s\n", flag.Arg(0))
 			os.Exit(1)
 		}
 	}
@@ -990,10 +994,12 @@ func main() {
 	url := fmt.Sprintf("http://127.0.0.1:%d/", ln.Addr().(*net.TCPAddr).Port)
 	fmt.Printf("difftastic serving %s in %s (Ctrl-C to stop)\n", url, root)
 
-	opener := "xdg-open"
-	if runtime.GOOS == "darwin" {
-		opener = "open"
+	if *open {
+		opener := "xdg-open"
+		if runtime.GOOS == "darwin" {
+			opener = "open"
+		}
+		exec.Command(opener, url).Run()
 	}
-	exec.Command(opener, url).Run()
 	http.Serve(ln, http.HandlerFunc(handler))
 }
