@@ -706,3 +706,234 @@ func TestHandlerTopbarOptions(t *testing.T) {
 		t.Error("a context beyond the old clamp should pass through")
 	}
 }
+
+func TestCompileOwnerPattern(t *testing.T) {
+	cases := []struct {
+		pattern string
+		path    string
+		match   bool
+	}{
+		// "*" owns every file, at any depth
+		{"*", "a.txt", true},
+		{"*", "src/deep/a.txt", true},
+		// a pattern without "/" matches at any depth
+		{"*.js", "app.js", true},
+		{"*.js", "src/app.js", true},
+		{"*.js", "src/app.jsx", false},
+		{"Makefile", "Makefile", true},
+		{"Makefile", "build/Makefile", true},
+		{"Makefile", "builder", false},
+		// "?" is one character
+		{"?.txt", "a.txt", true},
+		{"?.txt", "ab.txt", false},
+		// a pattern with an internal "/" is relative to the root, and "*"
+		// stays within one segment
+		{"src/*.go", "src/main.go", true},
+		{"src/*.go", "lib/src/main.go", false},
+		{"src/*.go", "src/sub/main.go", false},
+		// a trailing "/" owns everything inside the directory, which itself
+		// matches at any depth unless anchored
+		{"apps/", "apps/web/index.html", true},
+		{"apps/", "mobile/apps/x/y.go", true},
+		{"/apps/", "apps/x.go", true},
+		{"/apps/", "mobile/apps/x.go", false},
+		// "docs/*" owns direct children only
+		{"docs/*", "docs/guide.md", true},
+		{"docs/*", "docs/build/trouble.md", false},
+		// "**" crosses directories
+		{"projects/**/*", "projects/a/b/c.txt", true},
+		{"**/logs", "build/logs/run.txt", true},
+		{"**/logs", "logs/run.txt", true},
+		{"**/logs", "src/main.go", false},
+		// a trailing "/" or a literal tail owns the directory's contents
+		{"/build/logs/", "build/logs/x.txt", true},
+		{"/build/logs/", "src/build/logs/x.txt", false},
+		{"/apps/github", "apps/github/x.go", true},
+		{"/apps/github", "apps/other/x.go", false},
+		// "/" owns everything
+		{"/", "any/where/x.txt", true},
+	}
+	for _, c := range cases {
+		re := compileOwnerPattern(c.pattern)
+		if re == nil {
+			t.Errorf("compileOwnerPattern(%q) = nil", c.pattern)
+			continue
+		}
+		if got := re.MatchString(c.path); got != c.match {
+			t.Errorf("pattern %q vs %q: match = %v, want %v", c.pattern, c.path, got, c.match)
+		}
+	}
+}
+
+func TestParseCodeOwners(t *testing.T) {
+	rules := parseCodeOwners("# comment line\n\n   \n*.go @go-owner # inline comment\nsrc/ @dev\n")
+	if len(rules) != 2 {
+		t.Fatalf("got %d rules, want 2", len(rules))
+	}
+	if got := strings.Join(rules[0].owners, ","); got != "@go-owner" {
+		t.Errorf("rule 0 owners = %q, want @go-owner (inline comment dropped)", got)
+	}
+	if got := strings.Join(rules[1].owners, ","); got != "@dev" {
+		t.Errorf("rule 1 owners = %q, want @dev", got)
+	}
+}
+
+func TestCodeOwnersFor(t *testing.T) {
+	rules := parseCodeOwners("* @global\nsrc/ @dev\nsrc/main.go @lead\n")
+	cases := []struct {
+		path, want string
+	}{
+		{"README.md", "@global"},
+		{"src/app.go", "@dev"},
+		{"src/main.go", "@lead"}, // the last matching line wins
+		{"src/deep/x.go", "@dev"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(codeOwnersFor(rules, c.path), " "); got != c.want {
+			t.Errorf("codeOwnersFor(%q) = %q, want %q", c.path, got, c.want)
+		}
+	}
+}
+
+func TestCodeOwnersOwnerlessLine(t *testing.T) {
+	rules := parseCodeOwners("/apps/ @octocat\n/apps/github\n")
+	if got := codeOwnersFor(rules, "apps/web/x.go"); len(got) != 1 || got[0] != "@octocat" {
+		t.Errorf("apps/web/x.go owners = %v, want [@octocat]", got)
+	}
+	// the owner-less line claims the files and assigns nobody
+	if got := codeOwnersFor(rules, "apps/github/x.go"); len(got) != 0 {
+		t.Errorf("apps/github/x.go owners = %v, want none", got)
+	}
+}
+
+func TestOwnerChips(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "CODEOWNERS", "src/ @org/dev\ndocs/ @org/docs\n")
+	files := []fileInfo{
+		{path: "src/a.go", status: "M", added: intPtr(3), deleted: intPtr(1)},
+		{path: "src/b.go", status: "M", added: intPtr(2), deleted: intPtr(2)},
+		{path: "docs/guide.md", status: "A", added: intPtr(4), deleted: intPtr(0)},
+		{path: "logo.png", status: "A"}, // binary: counts as a file, no lines
+		{path: "README.md", status: "M", added: intPtr(1), deleted: intPtr(0)},
+	}
+	got := ownerChips(files)
+	dev, unowned, docs := strings.Index(got, "@org/dev"), strings.Index(got, "unowned"), strings.Index(got, "@org/docs")
+	if dev < 0 || unowned < 0 || docs < 0 {
+		t.Fatalf("missing chips: %s", got)
+	}
+	// files owned descending, ties alphabetically: dev and unowned hold 2
+	// files each, docs 1
+	if !(dev < unowned && unowned < docs) {
+		t.Errorf("chips should order by files owned then name: %s", got)
+	}
+	if !strings.Contains(got, `<span class="stat-chip"><span class="co">@org/dev</span> &middot; 2 file(s) &middot; <span class="add">+5</span> <span class="del">&minus;3</span></span>`) {
+		t.Errorf("dev chip wrong: %s", got)
+	}
+	if !strings.Contains(got, `<span class="stat-chip muted"><span class="co">unowned</span> &middot; 2 file(s) &middot; <span class="add">+1</span> <span class="del">&minus;0</span></span>`) {
+		t.Errorf("unowned chip wrong: %s", got)
+	}
+	if !strings.Contains(got, `<span class="stat-chip"><span class="co">@org/docs</span> &middot; 1 file(s) &middot; <span class="add">+4</span> <span class="del">&minus;0</span></span>`) {
+		t.Errorf("docs chip wrong: %s", got)
+	}
+}
+
+func TestOwnerChipsMultipleOwners(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "CODEOWNERS", "* @org/a @org/b\n")
+	files := []fileInfo{{path: "x.txt", status: "M", added: intPtr(2), deleted: intPtr(1)}}
+	got := ownerChips(files)
+	if strings.Index(got, "@org/a") > strings.Index(got, "@org/b") {
+		t.Errorf("tied chips should order alphabetically: %s", got)
+	}
+	// a file on a line with several owners counts under each
+	if n := strings.Count(got, "1 file(s)"); n != 2 {
+		t.Errorf("each owner should carry the file: %s", got)
+	}
+	if n := strings.Count(got, "+2"); n != 2 {
+		t.Errorf("each owner should carry the lines: %s", got)
+	}
+}
+
+func TestOwnerChipsNoFile(t *testing.T) {
+	chdirRepo(t)
+	files := []fileInfo{{path: "a.txt", status: "M", added: intPtr(1), deleted: intPtr(0)}}
+	if got := ownerChips(files); got != "" {
+		t.Errorf("chips without a CODEOWNERS file = %q, want empty", got)
+	}
+	// the first location found wins
+	writeFile(t, "CODEOWNERS", "* @root\n")
+	writeFile(t, "docs/CODEOWNERS", "* @docs\n")
+	writeFile(t, ".github/CODEOWNERS", "* @gh\n")
+	got := ownerChips(files)
+	if !strings.Contains(got, "@root") || strings.Contains(got, "@docs") || strings.Contains(got, "@gh") {
+		t.Errorf("the root CODEOWNERS should win: %s", got)
+	}
+}
+
+func TestHandlerCodeOwnerChips(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "CODEOWNERS", "src/ @org/dev\ndocs/ @org/docs\n")
+	writeFile(t, "src/a.go", "package a\n")
+	writeFile(t, "docs/guide.md", "guide\n")
+	writeFile(t, "root.txt", "root\n")
+	commitAll(t, "add all")
+	writeFile(t, "src/a.go", "package a\n\nfunc F() {}\n")
+	writeFile(t, "docs/guide.md", "guide\nmore\n")
+	writeFile(t, "extra.txt", "extra\n")
+
+	oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := commits, refsList, reviewed, defaultRev, defaultRev2
+	full := gitIn(t, root, "rev-parse", "HEAD")
+	commits = []commitInfo{{hash: full, parent: full, subject: "add all", label: full[:7] + " add all", files: []string{"CODEOWNERS", "src/a.go", "docs/guide.md", "root.txt"}}}
+	defaultRev, defaultRev2 = "HEAD", "worktree"
+	reviewed = map[string]map[string]bool{}
+	refsList = refs()
+	t.Cleanup(func() {
+		commits, refsList, reviewed, defaultRev, defaultRev2 = oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+	})
+
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&width=150", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`<span class="co">@org/dev</span> &middot; 1 file(s) &middot; <span class="add">+2</span> <span class="del">&minus;0</span>`,
+		`<span class="co">@org/docs</span> &middot; 1 file(s) &middot; <span class="add">+1</span> <span class="del">&minus;0</span>`,
+		`<span class="co">unowned</span> &middot; 1 file(s) &middot; <span class="add">+1</span> <span class="del">&minus;0</span>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing chip %q in the stats row", want)
+		}
+	}
+}
+
+func TestHandlerNoCodeOwnerChips(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+	writeFile(t, "a.txt", "one\ntwo\n")
+
+	oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := commits, refsList, reviewed, defaultRev, defaultRev2
+	full := gitIn(t, root, "rev-parse", "HEAD")
+	commits = []commitInfo{{hash: full, parent: full, subject: "add a", label: full[:7] + " add a", files: []string{"a.txt"}}}
+	defaultRev, defaultRev2 = "HEAD", "worktree"
+	reviewed = map[string]map[string]bool{}
+	refsList = refs()
+	t.Cleanup(func() {
+		commits, refsList, reviewed, defaultRev, defaultRev2 = oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+	})
+
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&width=150", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `class="co"`) || strings.Contains(body, "unowned") {
+		t.Error("no owner chips without a CODEOWNERS file")
+	}
+	if !strings.Contains(body, "changed file(s)") {
+		t.Error("the stats row should render as before")
+	}
+}

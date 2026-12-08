@@ -16,6 +16,11 @@ dir and never enters the worktree. It is keyed by the content of the diff
 The topbar also picks difftastic's syntax highlighting (on/off, on by
 default) and the context line count (default 3).
 
+When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
+`.github/`), the stats row gains one chip per owner group: the group, how
+many of the changed files it owns and their summed +/− lines, with files no
+pattern claims under `unowned`.
+
 The commit list shows the 500 newest commits; `-commits N` changes that and
 `-commits -1` shows total history.
 
