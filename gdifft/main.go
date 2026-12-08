@@ -239,12 +239,12 @@ func mustGit(args ...string) []byte {
 	return out
 }
 
-// loadCommits reads the 200 last commits with their parents and files, newest
-// first. The first commit's parent is the empty tree: without it, diffing the
-// branch's opening commit would fail instead of showing every file added.
+// loadCommits reads the commits with their parents and files, newest first. The
+// first commit's parent is the empty tree: without it, diffing the branch's
+// opening commit would fail instead of showing every file added.
 func loadCommits() {
 	emptyTree = strings.TrimSpace(string(mustGit("hash-object", "-t", "tree", "/dev/null")))
-	out := mustGit("log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only", "-200")
+	out := mustGit("log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only")
 	var cur *commitInfo
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(line, "commit\x1f") {
@@ -337,7 +337,7 @@ func reviewedSnapshot() map[string]map[string]bool {
 	return snap
 }
 
-// refs lists the dropdown entries: unstaged, staged, HEAD, then the 200 last commits.
+// refs lists the dropdown entries: unstaged, staged, HEAD, then all commits.
 func refs() []refEntry {
 	entries := []refEntry{
 		{"worktree", "unstaged"},
@@ -351,10 +351,44 @@ func refs() []refEntry {
 }
 
 // sidebar renders the commit list; clicking a commit diffs it against its
-// parent. A commit greys out once every file in its own diff is reviewed.
+// parent. A commit greys out once every file in its own diff is reviewed. The
+// unstaged and staged pseudo-refs sit at the top, matching the select order;
+// their done state is computed against the canonical view (HEAD vs the
+// pseudo-ref).
 func sidebar(rev, rev2 string, width int, themeName string) string {
 	snap := reviewedSnapshot()
 	var items []string
+	for _, ps := range []struct {
+		value, label string
+	}{
+		{"worktree", "unstaged"},
+		{"index", "staged"},
+	} {
+		files, _ := changedFiles("HEAD", ps.value)
+		done := len(files) > 0
+		for _, f := range files {
+			if !snap[ps.value][f.path] {
+				done = false
+				break
+			}
+		}
+		var classes []string
+		if rev2 == ps.value {
+			classes = append(classes, "cur")
+		}
+		if done {
+			classes = append(classes, "done")
+		}
+		cls := ` class="commit"`
+		if len(classes) > 0 {
+			cls = ` class="commit ` + strings.Join(classes, " ") + `"`
+		}
+		q := "rev=HEAD&rev2=" + urlQuote(ps.value, true) +
+			"&width=" + strconv.Itoa(width) + "&theme=" + urlQuote(themeName, true)
+		items = append(items, fmt.Sprintf(
+			`<a href="/?%s" data-commit="%s"%s><span class="subj">%s</span></a>`,
+			q, ps.value, cls, pyEscape(ps.label)))
+	}
 	for _, c := range commits {
 		var classes []string
 		if c.hash == rev2 {
@@ -522,6 +556,29 @@ func changedFiles(rev, rev2 string) ([]fileInfo, string) {
 			fi.deleted = &n
 		}
 		files = append(files, fi)
+	}
+	// git diff skips untracked files; they are worktree content, so they are
+	// added to any view that involves the worktree.
+	if rev == "worktree" || rev2 == "worktree" {
+		out, err := git("ls-files", "-z", "--others", "--exclude-standard")
+		if err == nil {
+			for _, path := range strings.Split(string(out), "\x00") {
+				if path == "" {
+					continue
+				}
+				data, err := os.ReadFile(filepath.Join(root, path))
+				if err != nil {
+					continue // deleted between ls-files and the read
+				}
+				if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+					files = append(files, fileInfo{path: path, status: "A"})
+					continue
+				}
+				n := bytes.Count(data, []byte("\n"))
+				zero := 0
+				files = append(files, fileInfo{path: path, status: "A", added: &n, deleted: &zero})
+			}
+		}
 	}
 	return files, ""
 }
@@ -1472,8 +1529,8 @@ func main() {
 	loadCommits()
 	loadReview()
 	refsList = refs()
-	// keep a CLI-passed ref visible in the selects even when it is not one
-	// of the 200 recent commits
+	// keep a CLI-passed ref visible in the selects even when it resolves to
+	// something outside the log (an unresolvable ref)
 	for _, s := range []string{rev, rev2} {
 		if s == "worktree" || s == "index" || s == "HEAD" {
 			continue
