@@ -351,7 +351,7 @@ func TestSidebarDoneSurvivesRebase(t *testing.T) {
 	hashAfter, parentAfter := rebaseReview(t)
 
 	commits = []commitInfo{{hash: hashAfter, parent: parentAfter, subject: "reviewed", label: hashAfter[:7] + " reviewed", files: []string{"a.txt"}}}
-	got := sidebar(parentAfter, hashAfter, 150, "dracula")
+	got := sidebar(parentAfter, hashAfter, 150, 3, "dracula", "on")
 	if !strings.Contains(got, "done") {
 		t.Errorf("rebased commit should show done: %s", got)
 	}
@@ -620,4 +620,66 @@ func TestParseFlags(t *testing.T) {
 
 func TestMain(m *testing.M) {
 	os.Exit(m.Run())
+}
+
+func TestHandlerTopbarOptions(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\ntwo\n")
+	commitAll(t, "add a")
+	writeFile(t, "a.txt", "one\ntwo\nthree\n")
+
+	oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := refsList, reviewed, defaultRev, defaultRev2
+	defaultRev, defaultRev2 = "HEAD", "worktree"
+	reviewed = map[string]map[string]bool{}
+	refsList = refs()
+	t.Cleanup(func() {
+		refsList, reviewed, defaultRev, defaultRev2 = oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+	})
+
+	req := httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&syntax-highlight=off&context=7", nil)
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `name="syntax-highlight"`) {
+		t.Error("page should carry the syntax-highlight control")
+	}
+	if !strings.Contains(body, `<option value="off" selected>off</option>`) {
+		t.Error("off should be the selected syntax-highlight value")
+	}
+	if !strings.Contains(body, `name="context"`) {
+		t.Error("page should carry the context control")
+	}
+	if !strings.Contains(body, `value="7"`) {
+		t.Error("page should carry context=7")
+	}
+	if !strings.Contains(body, "syntax-highlight=off&context=7") {
+		t.Error("sidebar links should carry the syntax-highlight and context params")
+	}
+
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	body = rec.Body.String()
+	if !strings.Contains(body, `<option value="on" selected>on</option>`) {
+		t.Error("syntax highlighting should default to on")
+	}
+	if !strings.Contains(body, `value="3"`) {
+		t.Error("an omitted context should fall back to the default of 3")
+	}
+
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&context=bogus", nil))
+	body = rec.Body.String()
+	if !strings.Contains(body, `value="3"`) {
+		t.Error("an unparsable context should fall back to the default of 3")
+	}
+
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&context=100", nil))
+	body = rec.Body.String()
+	if !strings.Contains(body, `value="100"`) {
+		t.Error("a context beyond the old clamp should pass through")
+	}
 }

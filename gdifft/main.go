@@ -2,9 +2,10 @@
 //
 // The program starts a server and opens a browser. Every request re-renders
 // the diff server-side: query params pick the two sides (rev/rev2), difftastic's
-// wrap width, and the theme (dracula/alucard), which drives both difftastic's
-// palette and the page theme. Header controls are a plain GET form, so each
-// change is a full server-side re-render.
+// wrap width, syntax highlighting (syntax-highlight), context lines (context),
+// and the theme (dracula/alucard), which drives both difftastic's palette and
+// the page theme. Header controls are a plain GET form, so each change is a
+// full server-side re-render.
 //
 // usage:
 //
@@ -60,10 +61,11 @@ var themes = []theme{
 const defaultTheme = "dracula"
 
 const (
-	widthMin = 40
-	widthMax = 400
-	widthDef = 150
-	port     = 8765
+	widthMin   = 40
+	widthMax   = 400
+	widthDef   = 150
+	contextDef = 3
+	port       = 8765
 )
 
 var (
@@ -479,7 +481,7 @@ func refs() []refEntry {
 // unstaged and staged pseudo-refs sit at the top, matching the select order;
 // their done state is computed against the canonical view (HEAD vs the
 // pseudo-ref).
-func sidebar(rev, rev2 string, width int, themeName string) string {
+func sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight string) string {
 	snap := reviewedSnapshot()
 	ensureAllKeys()
 	// resolve rev2 to a commit hash for the current-entry check; pseudo-refs
@@ -515,7 +517,8 @@ func sidebar(rev, rev2 string, width int, themeName string) string {
 			cls = ` class="commit ` + strings.Join(classes, " ") + `"`
 		}
 		q := "rev=HEAD&rev2=" + urlQuote(ps.value, true) +
-			"&width=" + strconv.Itoa(width) + "&theme=" + urlQuote(themeName, true)
+			"&width=" + strconv.Itoa(width) + "&theme=" + urlQuote(themeName, true) +
+			"&syntax-highlight=" + urlQuote(syntaxHighlight, true) + "&context=" + strconv.Itoa(context)
 		items = append(items, fmt.Sprintf(
 			`<a href="/?%s" data-commit="%s"%s><span class="subj">%s</span></a>`,
 			q, ps.value, cls, pyEscape(ps.label)))
@@ -543,7 +546,8 @@ func sidebar(rev, rev2 string, width int, themeName string) string {
 			cls = ` class="commit ` + strings.Join(classes, " ") + `"`
 		}
 		q := "rev=" + urlQuote(c.parent, true) + "&rev2=" + urlQuote(c.hash, true) +
-			"&width=" + strconv.Itoa(width) + "&theme=" + urlQuote(themeName, true)
+			"&width=" + strconv.Itoa(width) + "&theme=" + urlQuote(themeName, true) +
+			"&syntax-highlight=" + urlQuote(syntaxHighlight, true) + "&context=" + strconv.Itoa(context)
 		items = append(items, fmt.Sprintf(
 			`<a href="/?%s" data-commit="%s"%s><span class="hash">%s</span><span class="subj">%s</span></a>`,
 			q, c.hash, cls, pyEscape(c.hash[:7]), pyEscape(c.subject)))
@@ -743,7 +747,7 @@ func sectionHead(i int, f fileInfo, isDone bool, rev, rev2, back string) string 
 
 // renderWrap renders the diff for one file as the <div class="wrap"> fragment,
 // or an error line when difft fails. i keeps the tmpdir subdirectories unique.
-func renderWrap(rev, rev2, path string, i int, blobs map[blobKey][]byte, th theme, width int, tmpdir string) string {
+func renderWrap(rev, rev2, path string, i int, blobs map[blobKey][]byte, th theme, width, context int, syntaxHighlight string, tmpdir string) string {
 	base := filepath.Base(path)
 	oldp := filepath.Join(tmpdir, "old", strconv.Itoa(i), base)
 	newp := filepath.Join(tmpdir, "new", strconv.Itoa(i), base)
@@ -759,7 +763,9 @@ func renderWrap(rev, rev2, path string, i int, blobs map[blobKey][]byte, th them
 	cwd := filepath.Dir(newp)
 	relOld, _ := filepath.Rel(cwd, oldp)
 	cmd := exec.Command("difft", "--color=always", "--width", strconv.Itoa(width),
-		"--background", th.difftBg, relOld, base)
+		"--background", th.difftBg,
+		"--syntax-highlight", syntaxHighlight,
+		"--context", strconv.Itoa(context), relOld, base)
 	cmd.Dir = cwd
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -779,7 +785,7 @@ func renderWrap(rev, rev2, path string, i int, blobs map[blobKey][]byte, th them
 // the rest load as they scroll near the viewport.
 const eagerSections = 10
 
-func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo, errMsg, back string) string {
+func renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight string, files []fileInfo, errMsg, back string) string {
 	var th theme
 	for _, t := range themes {
 		if t.name == themeName {
@@ -821,8 +827,8 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 		f := files[l.i]
 		isDone := seen[f.path]
 		head := sectionHead(l.i, f, isDone, rev, rev2, back)
-		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d",
-			urlQuote(rev, false), urlQuote(rev2, false), urlQuote(f.path, false), urlQuote(themeName, false), width)
+		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d&syntax-highlight=%s&context=%d",
+			urlQuote(rev, false), urlQuote(rev2, false), urlQuote(f.path, false), urlQuote(themeName, false), width, urlQuote(syntaxHighlight, false), context)
 		if isDone {
 			// reviewed sections never render their diff — headers only; the
 			// URL is kept so un-reviewing can fetch it
@@ -833,7 +839,7 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 		if eager > 0 {
 			eager--
 			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s%s</div>`,
-				pyEscape(dataDiff), head, renderWrap(rev, rev2, f.path, l.i, blobs, th, width, tmpdir)))
+				pyEscape(dataDiff), head, renderWrap(rev, rev2, f.path, l.i, blobs, th, width, context, syntaxHighlight, tmpdir)))
 			continue
 		}
 		out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s`+
@@ -1012,6 +1018,24 @@ func (n *treeNode) render(depth int, done map[string]bool) string {
 	return strings.Join(out, "")
 }
 
+// parseSyntaxHighlight accepts only on/off; anything else means on.
+func parseSyntaxHighlight(s string) string {
+	if s == "off" {
+		return "off"
+	}
+	return "on"
+}
+
+// parseContext reads the context param; anything unparsable falls back to
+// the default.
+func parseContext(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return contextDef
+	}
+	return n
+}
+
 func options(entries []refEntry, current string) string {
 	var b strings.Builder
 	for _, e := range entries {
@@ -1171,7 +1195,7 @@ const page = `<!doctype html>
     transition: all .15s ease;
   }
   .switch-btn:hover { border-color: var(--accent); color: var(--fg); }
-  .bar input[name="width"] { width: 62px; cursor: text; }
+  .bar input[name="width"], .bar input[name="context"] { width: 62px; cursor: text; }
   .bar .unit { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
   .review-box {
     flex: 0 0 auto;
@@ -1315,6 +1339,8 @@ const page = `<!doctype html>
     <button type="button" class="switch-btn" title="Switch sides">&#8646;</button>
     <label>to <select name="rev2" onchange="this.form.submit()">__REV2_OPTS__</select></label>
     <label>theme <select name="theme" onchange="this.form.submit()">__THEME_OPTS__</select></label>
+    <label>syntax <select name="syntax-highlight" onchange="this.form.submit()">__SYNTAX_OPTS__</select></label>
+    <label>context <input name="context" type="number" step="1" value="__CONTEXT__" onchange="this.form.submit()"> <span class="unit">ln</span></label>
     <label>width <input name="width" type="number" min="__WMIN__" max="__WMAX__" step="10" value="__WIDTH__" onchange="this.form.submit()"> <span class="unit">ch</span></label>
   </form>
 </header>
@@ -1503,6 +1529,8 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		rev2 := param("rev2", defaultRev2)
 		path := param("path", "")
 		themeName := param("theme", defaultTheme)
+		syntaxHighlight := parseSyntaxHighlight(param("syntax-highlight", "on"))
+		context := parseContext(param("context", strconv.Itoa(contextDef)))
 		width, _ := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
 		width = max(widthMin, min(widthMax, width))
 		if path == "" {
@@ -1523,7 +1551,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		}
 		defer os.RemoveAll(tmpdir)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, tmpdir)))
+		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, context, syntaxHighlight, tmpdir)))
 		return
 	}
 
@@ -1580,6 +1608,8 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	if !known {
 		themeName = defaultTheme
 	}
+	syntaxHighlight := parseSyntaxHighlight(param("syntax-highlight", "on"))
+	context := parseContext(param("context", strconv.Itoa(contextDef)))
 	width, err := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
 	if err != nil {
 		width = widthDef
@@ -1592,6 +1622,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	for i, t := range themes {
 		themeOpts[i] = refEntry{t.name, t.name}
 	}
+	syntaxOpts := []refEntry{{"on", "on"}, {"off", "off"}}
 	p := page
 	p = strings.ReplaceAll(p, "__TITLE__", title)
 	p = strings.ReplaceAll(p, "__THEME__", themeName)
@@ -1601,12 +1632,14 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	p = strings.ReplaceAll(p, "__WMIN__", strconv.Itoa(widthMin))
 	p = strings.ReplaceAll(p, "__WMAX__", strconv.Itoa(widthMax))
 	p = strings.ReplaceAll(p, "__WIDTH__", strconv.Itoa(width))
-	p = strings.ReplaceAll(p, "__SIDEBAR__", sidebar(rev, rev2, width, themeName))
+	p = strings.ReplaceAll(p, "__CONTEXT__", strconv.Itoa(context))
+	p = strings.ReplaceAll(p, "__SYNTAX_OPTS__", options(syntaxOpts, syntaxHighlight))
+	p = strings.ReplaceAll(p, "__SIDEBAR__", sidebar(rev, rev2, width, context, themeName, syntaxHighlight))
 	p = strings.ReplaceAll(p, "__MSGS__", messagesHTML(rev, rev2))
 	p = strings.ReplaceAll(p, "__FILECOUNT__", strconv.Itoa(len(files)))
 	p = strings.ReplaceAll(p, "__FILETREE__", fileTree(files, rev2))
 	p = strings.ReplaceAll(p, "__BODY__",
-		renderBody(rev, rev2, width, themeName, files, ferr, r.URL.RequestURI()))
+		renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI()))
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(p))
