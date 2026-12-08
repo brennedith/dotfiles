@@ -401,18 +401,23 @@ func loadBlobs(rev, rev2 string, paths []string) map[blobKey][]byte {
 		stdin, _ := cmd.StdinPipe()
 		stdout, _ := cmd.StdoutPipe()
 		cmd.Start()
-		for _, k := range want {
-			ref := k.spec + ":" + k.path
-			if k.spec == "index" {
-				ref = ":" + k.path
+		// write refs on a goroutine: a big diff would otherwise fill the
+		// stdin pipe and block the write while the child blocks on stdout
+		go func() {
+			for _, k := range want {
+				ref := k.spec + ":" + k.path
+				if k.spec == "index" {
+					ref = ":" + k.path
+				}
+				stdin.Write([]byte(ref + "\n"))
 			}
-			stdin.Write([]byte(ref + "\n"))
-		}
-		stdin.Close()
+			stdin.Close()
+		}()
 		reader := bufio.NewReader(stdout)
 		for _, k := range want {
 			header, err := reader.ReadString('\n')
 			if err != nil {
+				cmd.Process.Kill()
 				break
 			}
 			if strings.Contains(header, "missing") {
@@ -422,6 +427,7 @@ func loadBlobs(rev, rev2 string, paths []string) map[blobKey][]byte {
 			fields := strings.Fields(header)
 			size, err := strconv.Atoi(fields[2])
 			if err != nil {
+				cmd.Process.Kill()
 				break
 			}
 			buf := make([]byte, size)
@@ -508,6 +514,68 @@ func changedFiles(rev, rev2 string) ([]fileInfo, string) {
 	return files, ""
 }
 
+// sectionHead renders the sticky header bar for one file section.
+func sectionHead(i int, f fileInfo, isDone bool, rev, rev2, back string) string {
+	grey := ""
+	if isDone {
+		grey = " done"
+	}
+	var cnt string
+	if f.added == nil {
+		cnt = `<span class="cnt">Bin</span>`
+	} else {
+		cnt = fmt.Sprintf(`<span class="cnt"><span class="add">+%d</span>`+
+			`<span class="del">&minus;%d</span></span>`, *f.added, *f.deleted)
+	}
+	label := "reviewed"
+	if isDone {
+		label = "unreview"
+	}
+	toggle := fmt.Sprintf(`<a class="rev" href="/toggle?rev2=%s`+
+		`&amp;path=%s&amp;back=%s">%s</a>`,
+		urlQuote(rev2, false), urlQuote(f.path, false), urlQuote(back, false), label)
+	return fmt.Sprintf(`<h2 id="f%d" class="head%s">%s %s %s</h2>`,
+		i, grey, pyEscape(f.path), cnt, toggle)
+}
+
+// renderWrap renders the diff for one file as the <div class="wrap"> fragment,
+// or an error line when difft fails. i keeps the tmpdir subdirectories unique.
+func renderWrap(rev, rev2, path string, i int, blobs map[blobKey][]byte, th theme, width int, tmpdir string) string {
+	base := filepath.Base(path)
+	oldp := filepath.Join(tmpdir, "old", strconv.Itoa(i), base)
+	newp := filepath.Join(tmpdir, "new", strconv.Itoa(i), base)
+	for _, pd := range []struct {
+		p    string
+		data []byte
+	}{{oldp, blobs[blobKey{rev, path}]}, {newp, blobs[blobKey{rev2, path}]}} {
+		os.MkdirAll(filepath.Dir(pd.p), 0755)
+		os.WriteFile(pd.p, pd.data, 0644)
+	}
+	// run from the new file's dir so difftastic's header shows the
+	// bare basename instead of the temp path
+	cwd := filepath.Dir(newp)
+	relOld, _ := filepath.Rel(cwd, oldp)
+	cmd := exec.Command("difft", "--color=always", "--width", strconv.Itoa(width),
+		"--background", th.difftBg, relOld, base)
+	cmd.Dir = cwd
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := cmd.Run()
+	if runErr != nil {
+		txt := strings.TrimSpace(stderr.String())
+		if txt == "" {
+			txt = strings.TrimSpace(stdout.String())
+		}
+		return fmt.Sprintf(`<div class="error-line">%s</div>`, pyEscape(txt))
+	}
+	return fmt.Sprintf(`<div class="wrap"><div class="wrap-inner"><pre class="term" style="width:%dch">%s</pre></div></div>`,
+		width, ansiToHtml(stdout.String(), th.palette))
+}
+
+// eagerSections is how many sections render their diff eagerly on page load;
+// the rest load as they scroll near the viewport.
+const eagerSections = 10
+
 func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo, errMsg, back string) string {
 	var th theme
 	for _, t := range themes {
@@ -536,65 +604,38 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 		return fmt.Sprintf(`<div class="error-card">%s</div>`, pyEscape(err.Error()))
 	}
 	defer os.RemoveAll(tmpdir)
-	for i, f := range files {
-		path := f.path
-		base := filepath.Base(path)
-		oldp := filepath.Join(tmpdir, "old", strconv.Itoa(i), base)
-		newp := filepath.Join(tmpdir, "new", strconv.Itoa(i), base)
-		for _, pd := range []struct {
-			p    string
-			data []byte
-		}{{oldp, blobs[blobKey{rev, path}]}, {newp, blobs[blobKey{rev2, path}]}} {
-			os.MkdirAll(filepath.Dir(pd.p), 0755)
-			os.WriteFile(pd.p, pd.data, 0644)
+	var items []treeItem
+	flattenTree(buildTree(files), 0, &items)
+	// reviewed sections never render their diff — headers only
+	eager := eagerSections
+	for _, item := range items {
+		if item.dir {
+			out = append(out, fmt.Sprintf(`<div class="dir" style="padding-left:%dpx">%s/</div>`,
+				12+item.depth*12, pyEscape(strings.TrimSuffix(item.name, "/"))))
+			continue
 		}
-		// run from the new file's dir so difftastic's header shows the
-		// bare basename instead of the temp path
-		cwd := filepath.Dir(newp)
-		relOld, _ := filepath.Rel(cwd, oldp)
-		cmd := exec.Command("difft", "--color=always", "--width", strconv.Itoa(width),
-			"--background", th.difftBg, relOld, base)
-		cmd.Dir = cwd
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		runErr := cmd.Run()
-
-		isDone := seen[path]
-		grey := ""
+		l := item.leaf
+		f := files[l.i]
+		isDone := seen[f.path]
+		head := sectionHead(l.i, f, isDone, rev, rev2, back)
+		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d",
+			urlQuote(rev, false), urlQuote(rev2, false), urlQuote(f.path, false), urlQuote(themeName, false), width)
 		if isDone {
-			grey = " done"
+			// reviewed sections never render their diff — headers only; the
+			// URL is kept so un-reviewing can fetch it
+			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s</div>`,
+				pyEscape(dataDiff), head))
+			continue
 		}
-		var cnt string
-		if f.added == nil {
-			cnt = `<span class="cnt">Bin</span>`
-		} else {
-			cnt = fmt.Sprintf(`<span class="cnt"><span class="add">+%d</span>`+
-				`<span class="del">&minus;%d</span></span>`, *f.added, *f.deleted)
+		if eager > 0 {
+			eager--
+			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s%s</div>`,
+				pyEscape(dataDiff), head, renderWrap(rev, rev2, f.path, l.i, blobs, th, width, tmpdir)))
+			continue
 		}
-		label := "reviewed"
-		if isDone {
-			label = "unreview"
-		}
-		toggle := fmt.Sprintf(`<a class="rev" href="/toggle?rev2=%s`+
-			`&amp;path=%s&amp;back=%s">%s</a>`,
-			urlQuote(rev2, false), urlQuote(path, false), urlQuote(back, false), label)
-		head := fmt.Sprintf(`<h2 id="f%d" class="head%s">%s %s %s</h2>`,
-			i, grey, pyEscape(path), cnt, toggle)
-		if runErr != nil {
-			txt := strings.TrimSpace(stderr.String())
-			if txt == "" {
-				txt = strings.TrimSpace(stdout.String())
-			}
-			out = append(out, `<div class="file-sec">`+head+fmt.Sprintf(`<div class="error-line">%s</div></div>`, pyEscape(txt)))
-		} else {
-			collapse := ""
-			if isDone {
-				collapse = " collapsed"
-			}
-			out = append(out, `<div class="file-sec">`+head+fmt.Sprintf(
-				`<div class="wrap%s"><div class="wrap-inner"><pre class="term" style="width:%dch">%s</pre></div></div></div>`,
-				collapse, width, ansiToHtml(stdout.String(), th.palette)))
-		}
+		out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s`+
+			`<div class="wrap pending"><div class="wrap-inner"><div class="pending-line">Loading diff&hellip;</div></div></div></div>`,
+			pyEscape(dataDiff), head))
 	}
 	dt := time.Since(t0).Seconds()
 	add, dele := 0, 0
@@ -658,9 +699,9 @@ type treeNode struct {
 	files map[string]*leafInfo
 }
 
-// fileTree renders the nested list of changed files; leaves link to the diff
-// anchors and carry an A/M/D badge.
-func fileTree(files []fileInfo, rev2 string) string {
+// buildTree groups the changed files into a directory tree, sorted like the
+// sidebar.
+func buildTree(files []fileInfo) *treeNode {
 	rootNode := &treeNode{dirs: map[string]*treeNode{}, files: map[string]*leafInfo{}}
 	for i, f := range files {
 		node := rootNode
@@ -677,8 +718,42 @@ func fileTree(files []fileInfo, rev2 string) string {
 			added: f.added, deleted: f.deleted,
 		}
 	}
+	return rootNode
+}
+
+// treeItem is one entry in the tree order: either a directory label or a file.
+type treeItem struct {
+	depth int
+	dir   bool
+	name  string
+	leaf  *leafInfo
+}
+
+func flattenTree(n *treeNode, depth int, items *[]treeItem) {
+	dirNames := make([]string, 0, len(n.dirs))
+	for name := range n.dirs {
+		dirNames = append(dirNames, name)
+	}
+	lowerSort(dirNames)
+	for _, name := range dirNames {
+		*items = append(*items, treeItem{depth: depth, dir: true, name: name})
+		flattenTree(n.dirs[name], depth+1, items)
+	}
+	fileNames := make([]string, 0, len(n.files))
+	for name := range n.files {
+		fileNames = append(fileNames, name)
+	}
+	lowerSort(fileNames)
+	for _, name := range fileNames {
+		*items = append(*items, treeItem{depth: depth, leaf: n.files[name]})
+	}
+}
+
+// fileTree renders the nested list of changed files; leaves link to the diff
+// anchors and carry an A/M/D badge.
+func fileTree(files []fileInfo, rev2 string) string {
 	done := reviewedCopy(rev2)
-	return rootNode.render(0, done)
+	return buildTree(files).render(0, done)
 }
 
 func lowerSort(names []string) {
@@ -965,6 +1040,9 @@ const page = `<!doctype html>
   .file-sec h2.done .rev::before { content: "\2713 "; }
   .file-sec h2.done .path, .file-sec h2.done .cnt { opacity: .55; }
   .file-sec .error-line { border-left: none; border-radius: 0; margin: 0; }
+  .file-sec:has(> h2:only-child) h2 { position: static; border-bottom: none; border-radius: calc(var(--radius) - 1px); }
+  .main .dir { padding: 18px 4px 4px; color: var(--muted); font: 700 11px var(--sans); letter-spacing: .07em; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pending-line { padding: 20px 16px; color: var(--muted); font: 12px var(--mono); }
   .wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s ease, opacity .3s ease; }
   .wrap.collapsed { grid-template-rows: 0fr; opacity: 0; }
   .wrap-inner { min-height: 0; overflow: hidden; }
@@ -1096,6 +1174,39 @@ const page = `<!doctype html>
     el.querySelector(".progress-fill").style.width = (done / total * 100) + "%";
   }
 
+  function loadDiff(wrap) {
+    var sec = wrap.closest(".file-sec");
+    var url = sec ? sec.getAttribute("data-diff") : null;
+    if (!url) { return; }
+    fetch(url)
+      .then(function (r) { return r.text(); })
+      .then(function (html) {
+        if (!wrap.isConnected) { return; }
+        wrap.outerHTML = html;
+      });
+  }
+
+  function loadDiffSection(sec) {
+    var url = sec.getAttribute("data-diff");
+    if (!url) { return; }
+    fetch(url)
+      .then(function (r) { return r.text(); })
+      .then(function (html) {
+        if (!sec.isConnected) { return; }
+        sec.insertAdjacentHTML("beforeend", html);
+      });
+  }
+
+  var observer = new IntersectionObserver(function (entries) {
+    entries.forEach(function (entry) {
+      if (!entry.isIntersecting) { return; }
+      var wrap = entry.target;
+      observer.unobserve(wrap);
+      if (wrap.isConnected) { loadDiff(wrap); }
+    });
+  }, { rootMargin: "400px" });
+  document.querySelectorAll(".wrap.pending").forEach(function (w) { observer.observe(w); });
+
   document.addEventListener("click", function (e) {
     var a = e.target.closest("a.rev");
     if (!a) { return; }
@@ -1105,8 +1216,18 @@ const page = `<!doctype html>
       .then(function (j) {
         var head = a.parentElement;
         var done = head.classList.toggle("done");
-        var panel = head.nextElementSibling;
-        if (panel) { panel.classList.toggle("collapsed", done); }
+        var sec = head.closest(".file-sec");
+        var wrap = sec ? sec.querySelector(".wrap") : null;
+        if (done) {
+          // reviewed sections never render their diff
+          if (wrap) { wrap.remove(); }
+        } else if (wrap && wrap.classList.contains("pending")) {
+          loadDiff(wrap);
+        } else if (wrap) {
+          wrap.classList.remove("collapsed");
+        } else {
+          loadDiffSection(sec);
+        }
         var tree = document.querySelector('.files a[href="#' + head.id + '"]');
         if (tree) { tree.classList.toggle("done", done); }
         a.textContent = done ? "unreview" : "reviewed";
@@ -1130,6 +1251,35 @@ func handler(w http.ResponseWriter, r *http.Request) {
 			return vs[0]
 		}
 		return def
+	}
+
+	if r.URL.Path == "/diff" {
+		rev := param("rev", "HEAD")
+		rev2 := param("rev2", "worktree")
+		path := param("path", "")
+		themeName := param("theme", defaultTheme)
+		width, _ := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
+		width = max(widthMin, min(widthMax, width))
+		if path == "" {
+			w.WriteHeader(400)
+			return
+		}
+		var th theme
+		for _, t := range themes {
+			if t.name == themeName {
+				th = t
+			}
+		}
+		blobs := loadBlobs(rev, rev2, []string{path})
+		tmpdir, err := os.MkdirTemp("", "difft")
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		defer os.RemoveAll(tmpdir)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, tmpdir)))
+		return
 	}
 
 	if r.URL.Path == "/toggle" {
