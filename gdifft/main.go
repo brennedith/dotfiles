@@ -9,13 +9,14 @@
 // usage:
 //
 //	gdifft                  # serve the repo in the current directory
-//	gdifft [-dir DIR] [REV [REV2]]
+//	gdifft [-dir DIR] [-commits N] [REV [REV2]]
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -239,12 +240,20 @@ func mustGit(args ...string) []byte {
 	return out
 }
 
-// loadCommits reads the commits with their parents and files, newest first. The
+// loadCommits reads up to maxCommits commits (-1 = all) with their parents
+// and files, newest first. The
 // first commit's parent is the empty tree: without it, diffing the branch's
 // opening commit would fail instead of showing every file added.
-func loadCommits() {
+func loadCommits(maxCommits int) {
 	emptyTree = strings.TrimSpace(string(mustGit("hash-object", "-t", "tree", "/dev/null")))
-	out := mustGit("log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only")
+	if maxCommits == 0 {
+		return
+	}
+	args := []string{"log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only"}
+	if maxCommits > 0 {
+		args = append(args, "-"+strconv.Itoa(maxCommits))
+	}
+	out := mustGit(args...)
 	var cur *commitInfo
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(line, "commit\x1f") {
@@ -337,7 +346,7 @@ func reviewedSnapshot() map[string]map[string]bool {
 	return snap
 }
 
-// refs lists the dropdown entries: unstaged, staged, HEAD, then all commits.
+// refs lists the dropdown entries: unstaged, staged, HEAD, then the commits.
 func refs() []refEntry {
 	entries := []refEntry{
 		{"worktree", "unstaged"},
@@ -1473,37 +1482,77 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(p))
 }
 
-func main() {
-	var dir string
-	var args []string
-	for i := 1; i < len(os.Args); i++ {
-		a := os.Args[i]
+const usage = "gdifft [-dir DIR] [-commits N] [REV [REV2]]"
+
+// errHelp marks a requested help screen.
+var errHelp = errors.New("help requested")
+
+// parseFlags splits the CLI args into the -dir flag, the -commits cap (-1 =
+// all commits) and the positional REV [REV2] args.
+func parseFlags(args []string) (dir string, maxCommits int, positional []string, err error) {
+	dir = "."
+	maxCommits = 500
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch {
 		case a == "-dir" || a == "--dir":
-			if i+1 >= len(os.Args) {
-				fmt.Fprintln(os.Stderr, "usage: gdifft [-dir DIR] [REV [REV2]]")
-				os.Exit(1)
+			if i+1 >= len(args) {
+				return "", 0, nil, errors.New("missing -dir value")
 			}
-			dir = os.Args[i+1]
+			dir = args[i+1]
 			i++
 		case strings.HasPrefix(a, "-dir="):
 			dir = strings.TrimPrefix(a, "-dir=")
+		case a == "-commits" || a == "--commits":
+			if i+1 >= len(args) {
+				return "", 0, nil, errors.New("missing -commits value")
+			}
+			maxCommits, err = parseCommits(args[i+1])
+			if err != nil {
+				return "", 0, nil, err
+			}
+			i++
+		case strings.HasPrefix(a, "-commits="):
+			maxCommits, err = parseCommits(strings.TrimPrefix(a, "-commits="))
+			if err != nil {
+				return "", 0, nil, err
+			}
 		case a == "-h" || a == "--help":
-			fmt.Println("usage: gdifft [-dir DIR] [REV [REV2]]")
-			os.Exit(0)
+			return "", 0, nil, errHelp
 		case strings.HasPrefix(a, "-"):
-			fmt.Fprintf(os.Stderr, "unknown flag: %s\n", a)
-			fmt.Fprintln(os.Stderr, "usage: gdifft [-dir DIR] [REV [REV2]]")
-			os.Exit(1)
+			return "", 0, nil, fmt.Errorf("unknown flag: %s", a)
 		default:
-			args = append(args, a)
+			positional = append(positional, a)
 		}
 	}
-	if dir == "" {
-		dir = "."
+	if len(positional) > 2 {
+		return "", 0, nil, errors.New("too many arguments")
 	}
-	if len(args) > 2 {
-		fmt.Fprintln(os.Stderr, "usage: gdifft [-dir DIR] [REV [REV2]]")
+	return dir, maxCommits, positional, nil
+}
+
+// parseCommits validates a -commits value: -1 means total history, anything
+// else is a non-negative count.
+func parseCommits(s string) (int, error) {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0, fmt.Errorf("invalid -commits value %q", s)
+	}
+	if n < -1 {
+		return 0, fmt.Errorf("invalid -commits value %q (use -1 for total history)", s)
+	}
+	return n, nil
+}
+
+func main() {
+	dir, maxCommits, positional, err := parseFlags(os.Args[1:])
+	if err != nil {
+		if errors.Is(err, errHelp) {
+			fmt.Println("usage: " + usage)
+			os.Exit(0)
+		}
+		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, "usage: "+usage)
 		os.Exit(1)
 	}
 	if err := os.Chdir(dir); err != nil {
@@ -1518,19 +1567,19 @@ func main() {
 	root = strings.TrimSpace(string(out))
 
 	rev, rev2 := "HEAD", "worktree"
-	if len(args) > 0 {
-		rev = resolveRef(args[0])
+	if len(positional) > 0 {
+		rev = resolveRef(positional[0])
 	}
-	if len(args) > 1 {
-		rev2 = resolveRef(args[1])
+	if len(positional) > 1 {
+		rev2 = resolveRef(positional[1])
 	}
 	defaultRev, defaultRev2 = rev, rev2
 
-	loadCommits()
+	loadCommits(maxCommits)
 	loadReview()
 	refsList = refs()
-	// keep a CLI-passed ref visible in the selects even when it resolves to
-	// something outside the log (an unresolvable ref)
+	// keep a CLI-passed ref visible in the selects even when it is outside
+	// the commit window or cannot be resolved
 	for _, s := range []string{rev, rev2} {
 		if s == "worktree" || s == "index" || s == "HEAD" {
 			continue

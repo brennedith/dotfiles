@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -437,6 +438,93 @@ func TestHandlerSmoke(t *testing.T) {
 	if !strings.Contains(body, "add a") {
 		t.Error("sidebar should list the commit")
 	}
+}
+
+func TestParseFlags(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		dir, n, pos, err := parseFlags(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dir != "." || n != 500 || len(pos) != 0 {
+			t.Errorf("got dir=%q n=%d pos=%v", dir, n, pos)
+		}
+	})
+	t.Run("dir", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-dir", "/tmp/repo"},
+			{"-dir=/tmp/repo"},
+			{"--dir", "/tmp/repo"},
+		} {
+			dir, _, _, err := parseFlags(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if dir != "/tmp/repo" {
+				t.Errorf("dir = %q, want /tmp/repo", dir)
+			}
+		}
+	})
+	t.Run("commits", func(t *testing.T) {
+		cases := []struct {
+			args []string
+			n    int
+		}{
+			{[]string{"-commits", "100"}, 100},
+			{[]string{"-commits=100"}, 100},
+			{[]string{"-commits", "-1"}, -1},
+			{[]string{"-commits=-1"}, -1},
+			{[]string{"-commits", "0"}, 0},
+		}
+		for _, c := range cases {
+			_, n, _, err := parseFlags(c.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n != c.n {
+				t.Errorf("args %v: n = %d, want %d", c.args, n, c.n)
+			}
+		}
+	})
+	t.Run("commits invalid", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-commits", "abc"},
+			{"-commits", "-2"},
+			{"-commits"},
+		} {
+			_, _, _, err := parseFlags(args)
+			if err == nil {
+				t.Errorf("args %v: want an error", args)
+			}
+		}
+	})
+	t.Run("positional", func(t *testing.T) {
+		_, _, pos, err := parseFlags([]string{"HEAD", "HEAD~1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Join(pos, ",") != "HEAD,HEAD~1" {
+			t.Errorf("pos = %v", pos)
+		}
+	})
+	t.Run("too many positional", func(t *testing.T) {
+		_, _, _, err := parseFlags([]string{"a", "b", "c"})
+		if err == nil {
+			t.Error("want an error")
+		}
+	})
+	t.Run("unknown flag", func(t *testing.T) {
+		_, _, _, err := parseFlags([]string{"-bogus"})
+		if err == nil {
+			t.Error("want an error")
+		}
+	})
+	t.Run("help", func(t *testing.T) {
+		_, _, _, err := parseFlags([]string{"-h"})
+		if !errors.Is(err, errHelp) {
+			t.Errorf("err = %v, want errHelp", err)
+		}
+	})
 }
 
 func TestMain(m *testing.M) {
