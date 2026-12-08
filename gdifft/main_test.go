@@ -266,6 +266,97 @@ func TestToggleReviewLoadReview(t *testing.T) {
 	}
 }
 
+// rebaseReview creates a new base branch and rebases the reviewed commit onto
+// it, rewriting history below the reviewed commit. It returns the rebased
+// hash and its parent. The working tree is left clean on the original branch.
+func rebaseReview(t *testing.T) (hash, parent string) {
+	t.Helper()
+	branch := gitIn(t, root, "branch", "--show-current")
+	gitIn(t, root, "branch", "base-point", "HEAD~1")
+	gitIn(t, root, "checkout", "-q", "-b", "newbase", "base-point")
+	writeFile(t, "b.txt", "base change\n")
+	commitAll(t, "new base")
+	gitIn(t, root, "checkout", "-q", branch)
+	gitIn(t, root, "rebase", "newbase")
+	return gitIn(t, root, "rev-parse", "HEAD"), gitIn(t, root, "rev-parse", "HEAD~1")
+}
+
+func TestContentKeySurvivesRebase(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "base")
+	writeFile(t, "a.txt", "one\ntwo\n")
+	commitAll(t, "reviewed")
+	hashBefore := gitIn(t, root, "rev-parse", "HEAD")
+	parentBefore := gitIn(t, root, "rev-parse", "HEAD~1")
+	keyBefore := commitContentKey(hashBefore, parentBefore)
+	if keyBefore == "" {
+		t.Fatal("empty content key for the reviewed commit")
+	}
+
+	hashAfter, parentAfter := rebaseReview(t)
+	if hashBefore == hashAfter {
+		t.Error("rebase should have rewritten the commit hash")
+	}
+	keyAfter := commitContentKey(hashAfter, parentAfter)
+	if keyBefore != keyAfter {
+		t.Errorf("content key changed across rebase: %s -> %s", keyBefore, keyAfter)
+	}
+}
+
+func TestToggleReviewUsesContentKey(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "base")
+	hash := gitIn(t, root, "rev-parse", "HEAD")
+	key := commitContentKey(hash, commitParent(hash))
+	if key == "" {
+		t.Fatal("empty content key")
+	}
+
+	oldReviewed := reviewed
+	loadReview()
+	t.Cleanup(func() { reviewed = oldReviewed })
+
+	toggleReview(hash, "a.txt")
+	if !reviewed[key]["a.txt"] {
+		t.Errorf("toggle should key state by content key %s, got %v", key, reviewed)
+	}
+	if reviewed[hash] != nil {
+		t.Errorf("toggle should not key state by commit hash: %v", reviewed)
+	}
+}
+
+func TestSidebarDoneSurvivesRebase(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "base")
+	writeFile(t, "a.txt", "one\ntwo\n")
+	commitAll(t, "reviewed")
+	hashBefore := gitIn(t, root, "rev-parse", "HEAD")
+	parentBefore := gitIn(t, root, "rev-parse", "HEAD~1")
+	key := commitContentKey(hashBefore, parentBefore)
+
+	oldReviewed := reviewed
+	oldCommits := commits
+	t.Cleanup(func() {
+		reviewed = oldReviewed
+		commits = oldCommits
+	})
+
+	// mark the change reviewed under its pre-rebase content key, as a prior
+	// review session would have
+	reviewed = map[string]map[string]bool{key: {"a.txt": true}}
+
+	hashAfter, parentAfter := rebaseReview(t)
+
+	commits = []commitInfo{{hash: hashAfter, parent: parentAfter, subject: "reviewed", label: hashAfter[:7] + " reviewed", files: []string{"a.txt"}}}
+	got := sidebar(parentAfter, hashAfter, 150, "dracula")
+	if !strings.Contains(got, "done") {
+		t.Errorf("rebased commit should show done: %s", got)
+	}
+}
+
 func TestResolveRef(t *testing.T) {
 	chdirRepo(t)
 	writeFile(t, "a.txt", "one\n")

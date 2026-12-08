@@ -75,7 +75,9 @@ var (
 
 	reviewMu   sync.Mutex
 	reviewFile string                     // reviewed-state JSON in the git dir
-	reviewed   map[string]map[string]bool // rev2 -> set of reviewed paths
+	reviewed   map[string]map[string]bool // content key -> set of reviewed paths
+
+	keyMu sync.Mutex // guards commits[i].key / keyDone
 )
 
 type refEntry struct{ value, label string }
@@ -84,6 +86,8 @@ type commitInfo struct {
 	hash, parent, label string
 	subject             string
 	files               []string
+	key                 string // content key: git patch-id of the diff, stable across rebases
+	keyDone             bool
 }
 
 type fileInfo struct {
@@ -240,6 +244,109 @@ func mustGit(args ...string) []byte {
 	return out
 }
 
+// commitParent returns the commit's first parent; the empty tree for the
+// first commit.
+func commitParent(hash string) string {
+	out, err := git("rev-parse", hash+"^")
+	if err != nil {
+		return strings.TrimSpace(string(mustGit("hash-object", "-t", "tree", "/dev/null")))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commitContentKey is git patch-id for the commit's diff. It ignores line
+// numbers and whitespace, so it is stable across rebases that don't change
+// the diff; review state keyed by it survives history rewrites.
+func commitContentKey(hash, parent string) string {
+	out, err := git("diff", parent, hash)
+	if err != nil {
+		return ""
+	}
+	cmd := exec.Command("git", "patch-id", "--stable")
+	cmd.Stdin = bytes.NewReader(out)
+	stdout, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	fields := strings.Fields(string(stdout))
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
+}
+
+// commitHashFor resolves rev to a full commit hash; false if it is not one.
+func commitHashFor(rev string) (string, bool) {
+	out, err := git("rev-parse", "--verify", rev+"^{commit}")
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
+}
+
+// ensureCommitKey computes and caches the content key for commits[i].
+func ensureCommitKey(i int) string {
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	if commits[i].keyDone {
+		return commits[i].key
+	}
+	commits[i].key = commitContentKey(commits[i].hash, commits[i].parent)
+	commits[i].keyDone = true
+	return commits[i].key
+}
+
+// ensureAllKeys computes the content key for every loaded commit that has none
+// yet, in parallel.
+func ensureAllKeys() {
+	keyMu.Lock()
+	missing := make([]int, 0, len(commits))
+	for i := range commits {
+		if !commits[i].keyDone {
+			missing = append(missing, i)
+		}
+	}
+	keyMu.Unlock()
+	if len(missing) == 0 {
+		return
+	}
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for _, i := range missing {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			key := commitContentKey(commits[i].hash, commits[i].parent)
+			keyMu.Lock()
+			if !commits[i].keyDone {
+				commits[i].key = key
+				commits[i].keyDone = true
+			}
+			keyMu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+}
+
+// contentKey resolves a diff side (worktree, index, HEAD, hash, branch) to the
+// stable key used for review state. Pseudo-refs keep their raw key; a ref that
+// resolves to a commit keys by the commit's content, so review state survives
+// rebases; anything else keys by its raw string.
+func contentKey(rev string) string {
+	hash, ok := commitHashFor(rev)
+	if !ok {
+		return rev
+	}
+	for i := range commits {
+		if commits[i].hash == hash {
+			return ensureCommitKey(i)
+		}
+	}
+	return commitContentKey(hash, commitParent(hash))
+}
+
 // loadCommits reads up to maxCommits commits (-1 = all) with their parents
 // and files, newest first. The
 // first commit's parent is the empty tree: without it, diffing the branch's
@@ -273,6 +380,7 @@ func loadCommits(maxCommits int) {
 			cur.files = append(cur.files, line)
 		}
 	}
+	ensureAllKeys()
 }
 
 // loadReview reads the reviewed state, which lives in the git dir: it survives
@@ -297,17 +405,8 @@ func loadReview() {
 	}
 }
 
-func toggleReview(rev2, path string) {
-	reviewMu.Lock()
-	defer reviewMu.Unlock()
-	if reviewed[rev2] == nil {
-		reviewed[rev2] = map[string]bool{}
-	}
-	if reviewed[rev2][path] {
-		delete(reviewed[rev2], path)
-	} else {
-		reviewed[rev2][path] = true
-	}
+// writeReviewFile persists the reviewed state, dropping empty keys.
+func writeReviewFile() {
 	out := map[string][]string{}
 	for k, v := range reviewed {
 		if len(v) > 0 {
@@ -323,11 +422,27 @@ func toggleReview(rev2, path string) {
 	os.WriteFile(reviewFile, b, 0644)
 }
 
+func toggleReview(rev2, path string) {
+	key := contentKey(rev2)
+	reviewMu.Lock()
+	defer reviewMu.Unlock()
+	if reviewed[key] == nil {
+		reviewed[key] = map[string]bool{}
+	}
+	if reviewed[key][path] {
+		delete(reviewed[key], path)
+	} else {
+		reviewed[key][path] = true
+	}
+	writeReviewFile()
+}
+
 func reviewedCopy(rev2 string) map[string]bool {
+	key := contentKey(rev2)
 	reviewMu.Lock()
 	defer reviewMu.Unlock()
 	dst := map[string]bool{}
-	for p := range reviewed[rev2] {
+	for p := range reviewed[key] {
 		dst[p] = true
 	}
 	return dst
@@ -366,6 +481,13 @@ func refs() []refEntry {
 // pseudo-ref).
 func sidebar(rev, rev2 string, width int, themeName string) string {
 	snap := reviewedSnapshot()
+	ensureAllKeys()
+	// resolve rev2 to a commit hash for the current-entry check; pseudo-refs
+	// and unresolvable refs match nothing in the commit list
+	reviewHash := rev2
+	if h, ok := commitHashFor(rev2); ok {
+		reviewHash = h
+	}
 	var items []string
 	for _, ps := range []struct {
 		value, label string
@@ -398,16 +520,19 @@ func sidebar(rev, rev2 string, width int, themeName string) string {
 			`<a href="/?%s" data-commit="%s"%s><span class="subj">%s</span></a>`,
 			q, ps.value, cls, pyEscape(ps.label)))
 	}
-	for _, c := range commits {
+	for i, c := range commits {
 		var classes []string
-		if c.hash == rev2 {
+		if c.hash == reviewHash {
 			classes = append(classes, "cur")
 		}
 		done := len(c.files) > 0
-		for _, p := range c.files {
-			if !snap[c.hash][p] {
-				done = false
-				break
+		if done {
+			key := ensureCommitKey(i)
+			for _, p := range c.files {
+				if !snap[key][p] {
+					done = false
+					break
+				}
 			}
 		}
 		if done {
@@ -1411,14 +1536,19 @@ func handler(w http.ResponseWriter, r *http.Request) {
 			var commitID interface{}
 			commitDone := false
 			snap := reviewedSnapshot()
-			for _, c := range commits {
-				if c.hash == rev2 {
-					commitID = rev2
-					commitDone = len(c.files) > 0
-					for _, p := range c.files {
-						if !snap[c.hash][p] {
-							commitDone = false
-							break
+			if hash, ok := commitHashFor(rev2); ok {
+				for i, c := range commits {
+					if c.hash == hash {
+						commitID = hash
+						commitDone = len(c.files) > 0
+						if commitDone {
+							key := ensureCommitKey(i)
+							for _, p := range c.files {
+								if !snap[key][p] {
+									commitDone = false
+									break
+								}
+							}
 						}
 					}
 				}
