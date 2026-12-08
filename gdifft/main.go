@@ -9,7 +9,7 @@
 // usage:
 //
 //	gdifft                  # serve the repo in the current directory
-//	gdifft <git-dir>        # serve that repo (relative or absolute)
+//	gdifft [-dir DIR] [REV [REV2]]
 package main
 
 import (
@@ -66,10 +66,11 @@ const (
 )
 
 var (
-	root      string // repo toplevel, set in main()
-	refsList  []refEntry
-	commits   []commitInfo // newest first
-	emptyTree string       // diff base for the first commit, which has no parent
+	root                    string // repo toplevel, set in main()
+	defaultRev, defaultRev2 string // CLI-passed diff sides, used as page defaults
+	refsList                []refEntry
+	commits                 []commitInfo // newest first
+	emptyTree               string       // diff base for the first commit, which has no parent
 
 	reviewMu   sync.Mutex
 	reviewFile string                     // reviewed-state JSON in the git dir
@@ -336,14 +337,16 @@ func reviewedSnapshot() map[string]map[string]bool {
 	return snap
 }
 
-// refs lists the dropdown entries: HEAD, the 200 last oneline commits, then the refs.
+// refs lists the dropdown entries: unstaged, staged, HEAD, then the 200 last commits.
 func refs() []refEntry {
-	entries := []refEntry{{"HEAD", "HEAD"}}
+	entries := []refEntry{
+		{"worktree", "unstaged"},
+		{"index", "staged"},
+		{"HEAD", "HEAD"},
+	}
 	for _, c := range commits {
 		entries = append(entries, refEntry{c.hash, c.label})
 	}
-	entries = append(entries, refEntry{"worktree", "working tree"},
-		refEntry{"index", "index"})
 	return entries
 }
 
@@ -457,10 +460,19 @@ func loadBlobs(rev, rev2 string, paths []string) map[blobKey][]byte {
 func changedFiles(rev, rev2 string) ([]fileInfo, string) {
 	var base []string
 	cached := false
-	switch rev2 {
-	case "worktree":
+	switch {
+	case rev == "worktree" && rev2 == "worktree", rev == "index" && rev2 == "index":
+		return nil, ""
+	case rev == "worktree" && rev2 == "index", rev == "index" && rev2 == "worktree":
+		base = []string{} // working tree vs index
+	case rev == "worktree":
+		base = []string{rev2}
+	case rev == "index":
+		base = []string{rev2}
+		cached = true
+	case rev2 == "worktree":
 		base = []string{rev}
-	case "index":
+	case rev2 == "index":
 		base = []string{rev}
 		cached = true
 	default:
@@ -589,7 +601,7 @@ func renderBody(rev, rev2 string, width int, themeName string, files []fileInfo,
 	if len(files) == 0 {
 		return fmt.Sprintf(
 			`<div class="empty-card"><span class="empty-icon">&#10003;</span><p>No changed files (%s vs %s).</p></div>`,
-			pyEscape(shortRef(rev)), pyEscape(shortRef(rev2)))
+			pyEscape(refLabel(rev)), pyEscape(refLabel(rev2)))
 	}
 	seen := reviewedCopy(rev2)
 	paths := make([]string, len(files))
@@ -836,6 +848,31 @@ func shortRef(s string) string {
 	return s[:7]
 }
 
+// refLabel renders a diff side as a short label for the title and empty state.
+func refLabel(s string) string {
+	switch s {
+	case "worktree":
+		return "unstaged"
+	case "index":
+		return "staged"
+	}
+	return shortRef(s)
+}
+
+// resolveRef expands a short hash to its full form; worktree, index and HEAD
+// pass through unchanged. An unknown ref is left as-is — the diff will fail
+// and the error card says why.
+func resolveRef(s string) string {
+	if s == "worktree" || s == "index" || s == "HEAD" {
+		return s
+	}
+	out, err := git("rev-parse", "--verify", s)
+	if err != nil {
+		return s
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // pyEscape matches Python's html.escape(s, quote=True) byte for byte.
 func pyEscape(s string) string {
 	return strings.NewReplacer(
@@ -935,6 +972,14 @@ const page = `<!doctype html>
   .bar select:hover, .bar input:hover { border-color: var(--accent); }
   .bar select:focus, .bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
   .bar select[name="rev"], .bar select[name="rev2"] { max-width: 38ch; }
+  .switch-btn {
+    align-self: center; width: 28px; height: 28px; flex: 0 0 auto;
+    display: grid; place-items: center; cursor: pointer;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    color: var(--muted); font-size: 15px; line-height: 1;
+    transition: all .15s ease;
+  }
+  .switch-btn:hover { border-color: var(--accent); color: var(--fg); }
   .bar input[name="width"] { width: 62px; cursor: text; }
   .bar .unit { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0; text-transform: none; }
   .review-box {
@@ -1076,6 +1121,7 @@ const page = `<!doctype html>
   <div class="brand"><span class="logo">&gt;_</span><span>gdifft</span></div>
   <form class="bar-form" method="get">
     <label>from <select name="rev" onchange="this.form.submit()">__REV_OPTS__</select></label>
+    <button type="button" class="switch-btn" title="Switch sides">&#8646;</button>
     <label>to <select name="rev2" onchange="this.form.submit()">__REV2_OPTS__</select></label>
     <label>theme <select name="theme" onchange="this.form.submit()">__THEME_OPTS__</select></label>
     <label>width <input name="width" type="number" min="__WMIN__" max="__WMAX__" step="10" value="__WIDTH__" onchange="this.form.submit()"> <span class="unit">ch</span></label>
@@ -1208,6 +1254,14 @@ const page = `<!doctype html>
   document.querySelectorAll(".wrap.pending").forEach(function (w) { observer.observe(w); });
 
   document.addEventListener("click", function (e) {
+    var btn = e.target.closest(".switch-btn");
+    if (btn) {
+      var form = btn.closest("form");
+      var rev = form.elements["rev"], rev2 = form.elements["rev2"];
+      var t = rev.value; rev.value = rev2.value; rev2.value = t;
+      form.submit();
+      return;
+    }
     var a = e.target.closest("a.rev");
     if (!a) { return; }
     e.preventDefault();
@@ -1254,8 +1308,8 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Path == "/diff" {
-		rev := param("rev", "HEAD")
-		rev2 := param("rev2", "worktree")
+		rev := param("rev", defaultRev)
+		rev2 := param("rev2", defaultRev2)
 		path := param("path", "")
 		themeName := param("theme", defaultTheme)
 		width, _ := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
@@ -1318,8 +1372,8 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rev := param("rev", "HEAD")
-	rev2 := param("rev2", "worktree")
+	rev := param("rev", defaultRev)
+	rev2 := param("rev2", defaultRev2)
 	themeName := param("theme", defaultTheme)
 	known := false
 	for _, t := range themes {
@@ -1336,7 +1390,7 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	}
 	width = max(widthMin, min(widthMax, width))
 
-	title := pyEscape("difftastic — " + shortRef(rev) + " vs " + shortRef(rev2))
+	title := pyEscape("difftastic — " + refLabel(rev) + " vs " + refLabel(rev2))
 	files, ferr := changedFiles(rev, rev2)
 	themeOpts := make([]refEntry, len(themes))
 	for i, t := range themes {
@@ -1363,11 +1417,41 @@ func handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	if len(os.Args) > 1 {
-		if err := os.Chdir(os.Args[1]); err != nil {
-			fmt.Fprintf(os.Stderr, "no such directory: %s\n", os.Args[1])
+	var dir string
+	var args []string
+	for i := 1; i < len(os.Args); i++ {
+		a := os.Args[i]
+		switch {
+		case a == "-dir" || a == "--dir":
+			if i+1 >= len(os.Args) {
+				fmt.Fprintln(os.Stderr, "usage: gdifft [-dir DIR] [REV [REV2]]")
+				os.Exit(1)
+			}
+			dir = os.Args[i+1]
+			i++
+		case strings.HasPrefix(a, "-dir="):
+			dir = strings.TrimPrefix(a, "-dir=")
+		case a == "-h" || a == "--help":
+			fmt.Println("usage: gdifft [-dir DIR] [REV [REV2]]")
+			os.Exit(0)
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(os.Stderr, "unknown flag: %s\n", a)
+			fmt.Fprintln(os.Stderr, "usage: gdifft [-dir DIR] [REV [REV2]]")
 			os.Exit(1)
+		default:
+			args = append(args, a)
 		}
+	}
+	if dir == "" {
+		dir = "."
+	}
+	if len(args) > 2 {
+		fmt.Fprintln(os.Stderr, "usage: gdifft [-dir DIR] [REV [REV2]]")
+		os.Exit(1)
+	}
+	if err := os.Chdir(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "no such directory: %s\n", dir)
+		os.Exit(1)
 	}
 	out, err := git("rev-parse", "--show-toplevel")
 	if err != nil {
@@ -1375,9 +1459,36 @@ func main() {
 		os.Exit(1)
 	}
 	root = strings.TrimSpace(string(out))
+
+	rev, rev2 := "HEAD", "worktree"
+	if len(args) > 0 {
+		rev = resolveRef(args[0])
+	}
+	if len(args) > 1 {
+		rev2 = resolveRef(args[1])
+	}
+	defaultRev, defaultRev2 = rev, rev2
+
 	loadCommits()
 	loadReview()
 	refsList = refs()
+	// keep a CLI-passed ref visible in the selects even when it is not one
+	// of the 200 recent commits
+	for _, s := range []string{rev, rev2} {
+		if s == "worktree" || s == "index" || s == "HEAD" {
+			continue
+		}
+		found := false
+		for _, e := range refsList {
+			if e.value == s {
+				found = true
+				break
+			}
+		}
+		if !found {
+			refsList = append(refsList, refEntry{s, shortRef(s)})
+		}
+	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
