@@ -1,8 +1,6 @@
 package web
 
 import (
-	"fmt"
-	"html"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -187,6 +185,15 @@ func (a *App) codeOwnerRules() ([]ownerRule, bool) {
 	return nil, false
 }
 
+// chipData is one stats-row chip as the template sees it.
+type chipData struct {
+	Owner string
+	Muted bool
+	Files int
+	Add   int
+	Del   int
+}
+
 // ownerChips renders the stats-row chips for the served repository's
 // CODEOWNERS file; "" when the repository has none. Each chip carries one
 // owner, the number of changed files it owns and their summed line counts; a
@@ -230,18 +237,21 @@ func (a *App) ownerChips(files []git.File) string {
 		}
 		return names[i] < names[j]
 	})
-	var b strings.Builder
+	chips := make([]chipData, 0, len(names))
 	for _, name := range names {
 		t := byOwner[name]
-		cls := "stat-chip"
-		if name == unownedOwner {
-			cls += " muted"
-		}
-		fmt.Fprintf(&b, `<span class="%s" data-owner="%s"><span class="co">%s</span> &middot; %d file(s) &middot; <span class="add">+%d</span> <span class="del">&minus;%d</span></span>`,
-			cls, html.EscapeString(name), html.EscapeString(name), t.files, t.add, t.del)
+		chips = append(chips, chipData{
+			Owner: name,
+			Muted: name == unownedOwner,
+			Files: t.files,
+			Add:   t.add,
+			Del:   t.del,
+		})
 	}
-	return b.String()
+	return render("owner-chips.html", chips)
 }
+
+type attrsData struct{ Path, Owners string }
 
 // ownerAttrs renders the data-path and data-owners attributes a file element
 // carries so the page can filter it to one chip's files; "" when the
@@ -254,8 +264,10 @@ func ownerAttrs(rules []ownerRule, found bool, path string) string {
 	if len(owners) == 0 {
 		owners = []string{unownedOwner}
 	}
-	return ` data-path="` + html.EscapeString(path) + `" data-owners="` + html.EscapeString(strings.Join(owners, " ")) + `"`
+	return render("owner-attrs.html", attrsData{Path: path, Owners: strings.Join(owners, " ")})
 }
+
+type prefixAttrData struct{ Prefix string }
 
 // dirPrefixAttr renders the data-prefix attribute a directory label carries
 // so the page can hide it when no visible file sits under it.
@@ -263,5 +275,5 @@ func dirPrefixAttr(prefix string, found bool) string {
 	if !found {
 		return ""
 	}
-	return ` data-prefix="` + html.EscapeString(prefix) + `"`
+	return render("dir-prefix-attr.html", prefixAttrData{Prefix: prefix})
 }

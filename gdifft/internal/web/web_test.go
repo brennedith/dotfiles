@@ -220,7 +220,7 @@ func TestSectionHead(t *testing.T) {
 
 	spaced := git.File{Path: "a b&c.txt", Status: "M", Added: intPtr(1), Deleted: intPtr(0)}
 	q := sectionHead(0, spaced, false, "worktree", "/")
-	if !strings.Contains(q, `path=a+b%26c.txt`) {
+	if !strings.Contains(q, `path=a&#43;b%26c.txt`) {
 		t.Errorf("path should be quoted for the query: %s", q)
 	}
 	if !strings.Contains(q, `a b&amp;c.txt`) {

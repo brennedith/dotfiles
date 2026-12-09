@@ -8,7 +8,7 @@ package web
 
 import (
 	"encoding/json"
-	"html"
+	"html/template"
 	"net/http"
 	"os"
 	"strconv"
@@ -190,7 +190,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.refs = a.buildRefs()
 
-	title := html.EscapeString("difftastic — " + refLabel(rev) + " vs " + refLabel(rev2))
+	title := "difftastic — " + refLabel(rev) + " vs " + refLabel(rev2)
 	files, ferr := a.repo.ChangedFiles(rev, rev2)
 	themeOpts := make([]Ref, len(ansi.Themes))
 	for i, t := range ansi.Themes {
@@ -200,24 +200,20 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	data := pageData{
 		Title:      title,
 		Theme:      themeName,
-		RevOpts:    options(a.refs, rev),
-		Rev2Opts:   options(a.refs, rev2),
-		ThemeOpts:  options(themeOpts, themeName),
+		RevOpts:    template.HTML(options(a.refs, rev)),
+		Rev2Opts:   template.HTML(options(a.refs, rev2)),
+		ThemeOpts:  template.HTML(options(themeOpts, themeName)),
 		WidthMin:   widthMin,
 		WidthMax:   widthMax,
 		Width:      width,
 		Context:    context,
-		SyntaxOpts: options(syntaxOpts, syntaxHighlight),
-		Sidebar:    a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight),
-		Msgs:       a.messagesHTML(rev, rev2),
+		SyntaxOpts: template.HTML(options(syntaxOpts, syntaxHighlight)),
+		Sidebar:    template.HTML(a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight)),
+		Msgs:       template.HTML(a.messagesHTML(rev, rev2)),
 		FileCount:  len(files),
-		FileTree:   a.fileTree(files, rev2),
-		Body:       a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI()),
-	}
-	var b strings.Builder
-	if err := pageTmpl.Execute(&b, data); err != nil {
-		return
+		FileTree:   template.HTML(a.fileTree(files, rev2)),
+		Body:       template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI())),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Write([]byte(b.String()))
+	w.Write([]byte(render("page.html", data)))
 }

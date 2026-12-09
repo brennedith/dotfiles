@@ -3,8 +3,9 @@
 package ansi
 
 import (
+	"embed"
 	"fmt"
-	"html"
+	"html/template"
 	"regexp"
 	"strconv"
 	"strings"
@@ -72,9 +73,48 @@ func sgrColor(params []int, i int, palette []string) (string, int) {
 	return "", i
 }
 
+// span is one run of output as the template sees it. Style is built from the
+// fixed palette and stays trusted; the engine escapes Text.
+type span struct {
+	Style template.CSS
+	Text  string
+}
+
+//go:embed templates/span.html
+var templateFS embed.FS
+
+// spanTmpl holds the package's templates, parsed once at init.
+var spanTmpl = parseTemplates()
+
+// parseTemplates parses each templates/*.html, keyed by file base name; the
+// one trailing newline each file carries is dropped so rendering emits exactly
+// the file's markup. A file that fails to parse is a defect in the binary.
+func parseTemplates() *template.Template {
+	t := template.New("")
+	raw, err := templateFS.ReadFile("templates/span.html")
+	if err != nil {
+		panic(err)
+	}
+	if _, err := t.New("span.html").Parse(strings.TrimSuffix(string(raw), "\n")); err != nil {
+		panic(err)
+	}
+	return t
+}
+
+// render executes the named template over data the caller built; the data is
+// built in this package, so an execute error is a template/data mismatch, not
+// a runtime condition.
+func render(name string, data any) string {
+	var b strings.Builder
+	if err := spanTmpl.ExecuteTemplate(&b, name, data); err != nil {
+		panic(err)
+	}
+	return b.String()
+}
+
 // ToHTML replicates terminal output: every run of chars carries its SGR style.
 func ToHTML(text string, palette []string) string {
-	var parts []string
+	var parts []span
 	fg, bg := "", ""
 	bold, dim, ital, undl := false, false, false, false
 
@@ -105,13 +145,7 @@ func ToHTML(text string, palette []string) string {
 		if segment == "" {
 			return
 		}
-		style := css()
-		esc := html.EscapeString(segment)
-		if style != "" {
-			parts = append(parts, fmt.Sprintf(`<span style="%s">%s</span>`, style, esc))
-		} else {
-			parts = append(parts, esc)
-		}
+		parts = append(parts, span{Style: template.CSS(css()), Text: segment})
 	}
 
 	pos := 0
@@ -171,5 +205,5 @@ func ToHTML(text string, palette []string) string {
 		}
 	}
 	flush(text[pos:])
-	return strings.Join(parts, "")
+	return render("span.html", parts)
 }

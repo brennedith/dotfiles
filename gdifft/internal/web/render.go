@@ -3,7 +3,7 @@ package web
 import (
 	"bytes"
 	"fmt"
-	"html"
+	"html/template"
 	"net/url"
 	"os"
 	"os/exec"
@@ -16,6 +16,24 @@ import (
 	"gdifft/internal/ansi"
 	"gdifft/internal/git"
 )
+
+// urlQ marks a URL-quoted value trusted for a URL attribute: the engine
+// applies only HTML escaping in URL position.
+func urlQ(s string) template.URL { return template.URL(url.QueryEscape(s)) }
+
+// sidebarItem is one sidebar entry as the template sees it.
+type sidebarItem struct {
+	Rev, Rev2 template.URL
+	Width     int
+	Theme     template.URL
+	Syntax    template.URL
+	Context   int
+	Commit    string
+	Cur       bool
+	Done      bool
+	Hash      string // short hash; the pseudo-refs carry none
+	Label     string
+}
 
 // sidebar renders the commit list; clicking a commit diffs it against its
 // parent. A commit greys out once every file in its own diff is reviewed. The
@@ -30,7 +48,7 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 	if h, ok := a.repo.CommitHashFor(rev2); ok {
 		reviewHash = h
 	}
-	var items []string
+	var items []sidebarItem
 	for _, ps := range []struct {
 		value, label string
 	}{
@@ -45,29 +63,20 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 				break
 			}
 		}
-		var classes []string
-		if rev2 == ps.value {
-			classes = append(classes, "cur")
-		}
-		if done {
-			classes = append(classes, "done")
-		}
-		cls := ` class="commit"`
-		if len(classes) > 0 {
-			cls = ` class="commit ` + strings.Join(classes, " ") + `"`
-		}
-		q := "rev=HEAD&rev2=" + url.QueryEscape(ps.value) +
-			"&width=" + strconv.Itoa(width) + "&theme=" + url.QueryEscape(themeName) +
-			"&syntax-highlight=" + url.QueryEscape(syntaxHighlight) + "&context=" + strconv.Itoa(context)
-		items = append(items, fmt.Sprintf(
-			`<a href="/?%s" data-commit="%s"%s><span class="subj">%s</span></a>`,
-			q, ps.value, cls, html.EscapeString(ps.label)))
+		items = append(items, sidebarItem{
+			Rev:     urlQ("HEAD"),
+			Rev2:    urlQ(ps.value),
+			Width:   width,
+			Theme:   urlQ(themeName),
+			Syntax:  urlQ(syntaxHighlight),
+			Context: context,
+			Commit:  ps.value,
+			Cur:     rev2 == ps.value,
+			Done:    done,
+			Label:   ps.label,
+		})
 	}
 	for _, c := range a.repo.Commits() {
-		var classes []string
-		if c.Hash == reviewHash {
-			classes = append(classes, "cur")
-		}
 		done := len(c.Files) > 0
 		if done {
 			key := a.repo.ContentKeyOf(c.Hash)
@@ -78,46 +87,65 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 				}
 			}
 		}
-		if done {
-			classes = append(classes, "done")
-		}
-		cls := ` class="commit"`
-		if len(classes) > 0 {
-			cls = ` class="commit ` + strings.Join(classes, " ") + `"`
-		}
-		q := "rev=" + url.QueryEscape(c.Parent) + "&rev2=" + url.QueryEscape(c.Hash) +
-			"&width=" + strconv.Itoa(width) + "&theme=" + url.QueryEscape(themeName) +
-			"&syntax-highlight=" + url.QueryEscape(syntaxHighlight) + "&context=" + strconv.Itoa(context)
-		items = append(items, fmt.Sprintf(
-			`<a href="/?%s" data-commit="%s"%s><span class="hash">%s</span><span class="subj">%s</span></a>`,
-			q, c.Hash, cls, html.EscapeString(c.Hash[:7]), html.EscapeString(c.Subject)))
+		items = append(items, sidebarItem{
+			Rev:     urlQ(c.Parent),
+			Rev2:    urlQ(c.Hash),
+			Width:   width,
+			Theme:   urlQ(themeName),
+			Syntax:  urlQ(syntaxHighlight),
+			Context: context,
+			Commit:  c.Hash,
+			Cur:     c.Hash == reviewHash,
+			Done:    done,
+			Hash:    c.Hash[:7],
+			Label:   c.Subject,
+		})
 	}
-	return strings.Join(items, "")
+	return render("sidebar.html", items)
+}
+
+// headData is one section header as the template sees it.
+type headData struct {
+	I     int
+	Path  string
+	Done  bool
+	Bin   bool
+	Add   int
+	Del   int
+	Rev2  template.URL
+	PathQ template.URL
+	Back  template.URL
+	Label string
 }
 
 // sectionHead renders the sticky header bar for one file section.
 func sectionHead(i int, f git.File, isDone bool, rev2, back string) string {
-	grey := ""
-	if isDone {
-		grey = " done"
+	d := headData{
+		I:     i,
+		Path:  f.Path,
+		Done:  isDone,
+		Rev2:  urlQ(rev2),
+		PathQ: urlQ(f.Path),
+		Back:  urlQ(back),
+		Label: "reviewed",
 	}
-	var cnt string
+	if isDone {
+		d.Label = "unreview"
+	}
 	if f.Added == nil {
-		cnt = `<span class="cnt">Bin</span>`
+		d.Bin = true
 	} else {
-		cnt = fmt.Sprintf(`<span class="cnt"><span class="add">+%d</span>`+
-			`<span class="del">&minus;%d</span></span>`, *f.Added, *f.Deleted)
+		d.Add, d.Del = *f.Added, *f.Deleted
 	}
-	label := "reviewed"
-	if isDone {
-		label = "unreview"
-	}
-	toggle := fmt.Sprintf(`<a class="rev" href="/toggle?rev2=%s`+
-		`&amp;path=%s&amp;back=%s">%s</a>`,
-		url.QueryEscape(rev2), url.QueryEscape(f.Path), url.QueryEscape(back), label)
-	return fmt.Sprintf(`<h2 id="f%d" class="head%s">%s %s %s</h2>`,
-		i, grey, html.EscapeString(f.Path), cnt, toggle)
+	return render("head.html", d)
 }
+
+type wrapData struct {
+	Width int
+	Diff  template.HTML
+}
+
+type wrapErrData struct{ Err string }
 
 // renderWrap renders the diff for one file as the <div class="wrap"> fragment,
 // or an error line when difft fails. i keeps the tmpdir subdirectories unique.
@@ -149,25 +177,54 @@ func renderWrap(rev, rev2, path string, i int, blobs map[git.BlobKey][]byte, th 
 		if txt == "" {
 			txt = strings.TrimSpace(stdout.String())
 		}
-		return fmt.Sprintf(`<div class="error-line">%s</div>`, html.EscapeString(txt))
+		return render("wrap-error.html", wrapErrData{Err: txt})
 	}
-	return fmt.Sprintf(`<div class="wrap"><div class="wrap-inner"><pre class="term" style="width:%dch">%s</pre></div></div>`,
-		width, ansi.ToHTML(stdout.String(), th.Palette))
+	return render("wrap.html", wrapData{
+		Width: width,
+		Diff:  template.HTML(ansi.ToHTML(stdout.String(), th.Palette)),
+	})
 }
 
 // eagerSections is how many sections render their diff eagerly on page load;
 // the rest load as they scroll near the viewport.
 const eagerSections = 10
 
+type statsData struct {
+	N     int
+	Dt    float64
+	Add   int
+	Del   int
+	Chips template.HTML
+}
+
+type bodyErrData struct{ Err string }
+
+type emptyData struct{ Rev, Rev2 string }
+
+type dirItemData struct {
+	Attr template.HTMLAttr
+	Pad  int
+	Name string
+}
+
+// secData is one file section as the template sees it. Done sections keep
+// their data-diff URL so un-reviewing can still fetch the diff; Wrap is empty
+// for the done and pending variants.
+type secData struct {
+	Diff  string
+	Attrs template.HTMLAttr
+	Head  template.HTML
+	Done  bool
+	Wrap  template.HTML
+}
+
 func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight string, files []git.File, errMsg, back string) string {
 	th, _ := ansi.Lookup(themeName)
 	if errMsg != "" {
-		return fmt.Sprintf(`<div class="error-card">%s</div>`, html.EscapeString(errMsg))
+		return render("body-error.html", bodyErrData{Err: errMsg})
 	}
 	if len(files) == 0 {
-		return fmt.Sprintf(
-			`<div class="empty-card"><span class="empty-icon">&#10003;</span><p>No changed files (%s vs %s).</p></div>`,
-			html.EscapeString(refLabel(rev)), html.EscapeString(refLabel(rev2)))
+		return render("empty.html", emptyData{Rev: refLabel(rev), Rev2: refLabel(rev2)})
 	}
 	seen := a.store.Reviewed(a.repo.ContentKey(rev2))
 	paths := make([]string, len(files))
@@ -179,7 +236,7 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 	var out []string
 	tmpdir, err := os.MkdirTemp("", "difft")
 	if err != nil {
-		return fmt.Sprintf(`<div class="error-card">%s</div>`, html.EscapeString(err.Error()))
+		return render("body-error.html", bodyErrData{Err: err.Error()})
 	}
 	defer os.RemoveAll(tmpdir)
 	rules, found := a.codeOwnerRules()
@@ -189,8 +246,11 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 	eager := eagerSections
 	for _, item := range items {
 		if item.dir {
-			out = append(out, fmt.Sprintf(`<div class="dir"%s style="padding-left:%dpx">%s/</div>`,
-				dirPrefixAttr(item.prefix, found), 12+item.depth*12, html.EscapeString(strings.TrimSuffix(item.name, "/"))))
+			out = append(out, render("dir-item.html", dirItemData{
+				Attr: template.HTMLAttr(dirPrefixAttr(item.prefix, found)),
+				Pad:  12 + item.depth*12,
+				Name: strings.TrimSuffix(item.name, "/"),
+			}))
 			continue
 		}
 		l := item.leaf
@@ -199,23 +259,17 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 		head := sectionHead(l.i, f, isDone, rev2, back)
 		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d&syntax-highlight=%s&context=%d",
 			url.QueryEscape(rev), url.QueryEscape(rev2), url.QueryEscape(f.Path), url.QueryEscape(themeName), width, url.QueryEscape(syntaxHighlight), context)
-		attrs := ownerAttrs(rules, found, f.Path)
-		if isDone {
-			// reviewed sections never render their diff — headers only; the
-			// URL is kept so un-reviewing can fetch it
-			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s"%s>%s</div>`,
-				html.EscapeString(dataDiff), attrs, head))
-			continue
+		s := secData{
+			Diff:  dataDiff,
+			Attrs: template.HTMLAttr(ownerAttrs(rules, found, f.Path)),
+			Head:  template.HTML(head),
+			Done:  isDone,
 		}
-		if eager > 0 {
+		if !isDone && eager > 0 {
 			eager--
-			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s"%s>%s%s</div>`,
-				html.EscapeString(dataDiff), attrs, head, renderWrap(rev, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, tmpdir)))
-			continue
+			s.Wrap = template.HTML(renderWrap(rev, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, tmpdir))
 		}
-		out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s"%s>%s`+
-			`<div class="wrap pending"><div class="wrap-inner"><div class="pending-line">Loading diff&hellip;</div></div></div></div>`,
-			html.EscapeString(dataDiff), attrs, head))
+		out = append(out, render("file-section.html", s))
 	}
 	dt := time.Since(t0).Seconds()
 	add, dele := 0, 0
@@ -227,11 +281,13 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 			dele += *f.Deleted
 		}
 	}
-	return fmt.Sprintf(`<div class="stats"><span class="stat-chip">%d changed file(s) &middot; took %.2fs</span>`+
-		`<span class="stat-chip add">+%d</span>`+
-		`<span class="stat-chip del">&minus;%d</span>%s</div>`,
-		len(files), dt, add, dele, a.ownerChips(files)) +
-		strings.Join(out, "")
+	return render("stats.html", statsData{
+		N:     len(files),
+		Dt:    dt,
+		Add:   add,
+		Del:   dele,
+		Chips: template.HTML(a.ownerChips(files)),
+	}) + strings.Join(out, "")
 }
 
 func (a *App) messagesHTML(rev, rev2 string) string {
@@ -239,13 +295,7 @@ func (a *App) messagesHTML(rev, rev2 string) string {
 	if len(msgs) == 0 {
 		return ""
 	}
-	var b strings.Builder
-	b.WriteString(`<div class="msgs">`)
-	for _, m := range msgs {
-		b.WriteString(fmt.Sprintf(`<div class="msg">%s</div>`, html.EscapeString(m)))
-	}
-	b.WriteString("</div>")
-	return b.String()
+	return render("messages.html", msgs)
 }
 
 type leafInfo struct {
@@ -314,65 +364,62 @@ func flattenTree(n *treeNode, depth int, items *[]treeItem) {
 	}
 }
 
+// treeViewItem is one entry of the file tree as the template sees it: either
+// a directory label or a file.
+type treeViewItem struct {
+	IsDir  bool
+	Name   string
+	Pad    int
+	Attr   template.HTMLAttr
+	I      int
+	Done   bool
+	Status string
+	Bin    bool
+	Add    int
+	Del    int
+}
+
 // fileTree renders the nested list of changed files; leaves link to the diff
 // anchors and carry an A/M/D badge.
 func (a *App) fileTree(files []git.File, rev2 string) string {
 	done := a.store.Reviewed(a.repo.ContentKey(rev2))
 	rules, found := a.codeOwnerRules()
-	return buildTree(files).render(0, done, rules, found)
+	var items []treeItem
+	flattenTree(buildTree(files), 0, &items)
+	views := make([]treeViewItem, 0, len(items))
+	for _, item := range items {
+		v := treeViewItem{Pad: 12 + item.depth*12}
+		if item.dir {
+			v.IsDir = true
+			v.Name = strings.TrimSuffix(item.name, "/")
+			v.Attr = template.HTMLAttr(dirPrefixAttr(item.prefix, found))
+		} else {
+			l := item.leaf
+			v.I = l.i
+			v.Name = l.name
+			v.Done = done[l.path]
+			v.Status = l.status
+			v.Attr = template.HTMLAttr(ownerAttrs(rules, found, l.path))
+			if l.added == nil && l.deleted == nil {
+				v.Bin = true
+			} else {
+				if l.added != nil {
+					v.Add = *l.added
+				}
+				if l.deleted != nil {
+					v.Del = *l.deleted
+				}
+			}
+		}
+		views = append(views, v)
+	}
+	return render("file-tree.html", views)
 }
 
 func lowerSort(names []string) {
 	sort.SliceStable(names, func(a, b int) bool {
 		return strings.ToLower(names[a]) < strings.ToLower(names[b])
 	})
-}
-
-func (n *treeNode) render(depth int, done map[string]bool, rules []ownerRule, found bool) string {
-	var out []string
-	pad := fmt.Sprintf("padding-left:%dpx", 12+depth*12)
-
-	dirNames := make([]string, 0, len(n.dirs))
-	for name := range n.dirs {
-		dirNames = append(dirNames, name)
-	}
-	lowerSort(dirNames)
-	for _, name := range dirNames {
-		out = append(out, fmt.Sprintf(`<span class="dir"%s style="%s">%s/</span>`,
-			dirPrefixAttr(n.dirs[name].prefix, found), pad, html.EscapeString(name[:len(name)-1])))
-		out = append(out, n.dirs[name].render(depth+1, done, rules, found))
-	}
-
-	fileNames := make([]string, 0, len(n.files))
-	for name := range n.files {
-		fileNames = append(fileNames, name)
-	}
-	lowerSort(fileNames)
-	for _, name := range fileNames {
-		l := n.files[name]
-		cls := ""
-		if done[l.path] {
-			cls = ` class="done"`
-		}
-		badge := fmt.Sprintf(`<span class="st st%s">%s</span>`,
-			html.EscapeString(l.status), html.EscapeString(l.status))
-		var count string
-		if l.added == nil && l.deleted == nil {
-			count = `<span class="fcount">Bin</span>`
-		} else {
-			a, d := 0, 0
-			if l.added != nil {
-				a = *l.added
-			}
-			if l.deleted != nil {
-				d = *l.deleted
-			}
-			count = fmt.Sprintf(`<span class="fcount"><span class="add">+%d</span> <span class="del">&minus;%d</span></span>`, a, d)
-		}
-		out = append(out, fmt.Sprintf(`<a href="#f%d"%s%s style="%s" data-tip="%s"><span class="fname">%s</span>%s%s</a>`,
-			l.i, cls, ownerAttrs(rules, found, l.path), pad, html.EscapeString(name), html.EscapeString(name), count, badge))
-	}
-	return strings.Join(out, "")
 }
 
 // parseSyntaxHighlight accepts only on/off; anything else means on.
@@ -393,17 +440,13 @@ func parseContext(s string) int {
 	return n
 }
 
+type optionsData struct {
+	Entries []Ref
+	Current string
+}
+
 func options(entries []Ref, current string) string {
-	var b strings.Builder
-	for _, e := range entries {
-		sel := ""
-		if e.Value == current {
-			sel = " selected"
-		}
-		fmt.Fprintf(&b, `<option value="%s"%s>%s</option>`,
-			html.EscapeString(e.Value), sel, html.EscapeString(e.Label))
-	}
-	return b.String()
+	return render("options.html", optionsData{Entries: entries, Current: current})
 }
 
 // shortRef trims a full git hash to its short form; anything else (worktree,
