@@ -467,6 +467,35 @@ func (r *Repo) LoadBlobs(rev, rev2 string, paths []string) map[BlobKey][]byte {
 	return data
 }
 
+// CoveredCommits returns the commits the rev..rev2 diff covers: those
+// reachable from rev2 but not rev, or from rev but not rev2 when that range
+// is empty, so a reversed pair still names its commit. Nil when either side
+// does not resolve to a commit or both name the same one.
+func (r *Repo) CoveredCommits(rev, rev2 string) []string {
+	h1, ok1 := r.CommitHashFor(rev)
+	h2, ok2 := r.CommitHashFor(rev2)
+	if !ok1 || !ok2 || h1 == h2 {
+		return nil
+	}
+	out, err := runGit("rev-list", h1+".."+h2)
+	if err != nil {
+		return nil
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		out, err = runGit("rev-list", h2+".."+h1)
+		if err != nil {
+			return nil
+		}
+	}
+	var hashes []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line != "" {
+			hashes = append(hashes, strings.TrimSpace(line))
+		}
+	}
+	return hashes
+}
+
 // CommitMessages returns the full messages of the commits in the rev..rev2
 // range; empty for worktree/index diffs.
 func (r *Repo) CommitMessages(rev, rev2 string) []string {

@@ -500,15 +500,24 @@
 
   updateCounter();
 
-  // scrollIntoView would also move the page; the list alone scrolls, by the
-  // minimum that brings the current entry fully into view
-  var curEntry = document.querySelector(".commits a.commit.cur");
-  if (curEntry) {
-    var list = curEntry.parentElement;
+  // scrollIntoView would also move the page; the list alone scrolls — the
+  // highlighted block centered when it fits, otherwise its newest (topmost)
+  // entry resting at the top
+  var curEntries = document.querySelectorAll(".commits a.commit.cur");
+  if (curEntries.length) {
+    var list = curEntries[0].parentElement;
     var lr = list.getBoundingClientRect();
-    var cr = curEntry.getBoundingClientRect();
-    if (cr.top < lr.top) { list.scrollTop += cr.top - lr.top; }
-    else if (cr.bottom > lr.bottom) { list.scrollTop += cr.bottom - lr.bottom; }
+    var first = curEntries[0].getBoundingClientRect();
+    var last = curEntries[curEntries.length - 1].getBoundingClientRect();
+    var top = first.top - lr.top + list.scrollTop;
+    var blockH = last.bottom - first.top;
+    var target;
+    if (blockH <= lr.height) {
+      target = top - (lr.height - blockH) / 2;
+    } else {
+      target = top;
+    }
+    list.scrollTop = Math.max(0, Math.min(target, list.scrollHeight - lr.height));
   }
 
   var chips = document.querySelectorAll(".stat-chip[data-owner]");

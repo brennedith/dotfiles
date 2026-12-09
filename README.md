@@ -25,7 +25,8 @@ diff width in characters, and the Fit button sets it to the largest value
 that fits the window. The sidebar toggle collapses the files and commits
 list and its state persists per browser origin; the Files heading counts
 reviewed files and the lines left to review, and hovering a commit shows
-the +/− totals of its own diff.
+the +/− totals of its own diff; the commit list highlights the commits the
+current diff covers.
 
 When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
 `.github/`), the stats row gains one chip per owner group: the group, how

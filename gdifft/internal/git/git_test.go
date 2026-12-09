@@ -250,6 +250,46 @@ func TestChangedFilesSameSide(t *testing.T) {
 	}
 }
 
+// TestCoveredCommits checks the covered set of a diff pair: rev..rev2 when
+// it holds commits, otherwise rev2..rev so a reversed pair still names its
+// commit, and nothing when a side is a pseudo-ref, unresolvable or the same
+// commit on both sides.
+func TestCoveredCommits(t *testing.T) {
+	repo := chdirRepo(t)
+	var hashes []string
+	for _, name := range []string{"one", "two", "three"} {
+		writeFile(t, repo, "a.txt", name+"\n")
+		commitAll(t, repo, name)
+		hashes = append(hashes, gitIn(t, repo.Dir, "rev-parse", "HEAD"))
+	}
+
+	// the normal direction: HEAD~2..HEAD holds the two newest commits,
+	// newest first as git lists them
+	got := repo.CoveredCommits("HEAD~2", "HEAD")
+	if len(got) != 2 || got[0] != hashes[2] || got[1] != hashes[1] {
+		t.Errorf("CoveredCommits(HEAD~2, HEAD) = %v, want the two newest", got)
+	}
+	// a reversed pair falls back to the other range and names the rev side
+	got = repo.CoveredCommits("HEAD", "HEAD~1")
+	if len(got) != 1 || got[0] != hashes[2] {
+		t.Errorf("CoveredCommits(HEAD, HEAD~1) = %v, want HEAD", got)
+	}
+	// the same commit on both sides covers nothing
+	if got := repo.CoveredCommits("HEAD", "HEAD"); got != nil {
+		t.Errorf("CoveredCommits(HEAD, HEAD) = %v, want nil", got)
+	}
+	// a pseudo-ref side covers nothing
+	for _, pair := range [][2]string{{"HEAD", "worktree"}, {"index", "HEAD"}} {
+		if got := repo.CoveredCommits(pair[0], pair[1]); got != nil {
+			t.Errorf("CoveredCommits(%s, %s) = %v, want nil", pair[0], pair[1], got)
+		}
+	}
+	// an unresolvable side covers nothing
+	if got := repo.CoveredCommits("no-such-ref", "HEAD"); got != nil {
+		t.Errorf("CoveredCommits(no-such-ref, HEAD) = %v, want nil", got)
+	}
+}
+
 // TestLoadCommitsLineStats checks each loaded commit carries the summed +/−
 // lines of its own diff, with binary files contributing nothing.
 func TestLoadCommitsLineStats(t *testing.T) {

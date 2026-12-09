@@ -495,6 +495,80 @@ func TestHandlerCommitHoverStats(t *testing.T) {
 	}
 }
 
+// sidebarEntry returns the markup of the commit-list entry for a commit, or
+// the empty string when the entry is absent.
+func sidebarEntry(body, commit string) string {
+	i := strings.Index(body, `data-commit="`+commit+`"`)
+	if i < 0 {
+		return ""
+	}
+	start := strings.LastIndex(body[:i], "<a ")
+	end := strings.Index(body[i:], ">")
+	if start < 0 || end < 0 {
+		return ""
+	}
+	return body[start : i+end]
+}
+
+// TestHandlerSidebarCoveredCommits checks the commit list marks every commit
+// the current diff covers: a range view highlights all commits between the
+// two sides, a reversed pair highlights the rev side, and a pseudo-ref view
+// marks only the current entry.
+func TestHandlerSidebarCoveredCommits(t *testing.T) {
+	repo := chdirRepo(t)
+	var hashes []string
+	for _, name := range []string{"one", "two", "three"} {
+		writeFile(t, repo, "a.txt", name+"\n")
+		commitAll(t, repo, name)
+		hashes = append(hashes, gitIn(t, repo.Dir, "rev-parse", "HEAD"))
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	serve := func(query string) string {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/"+query, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s: status = %d, want 200", query, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	isCur := func(body, commit string) bool {
+		return strings.Contains(sidebarEntry(body, commit), `class="commit cur`)
+	}
+
+	// HEAD~2..HEAD covers the two newest commits; the oldest stays plain
+	body := serve("?rev=HEAD~2&rev2=HEAD")
+	for _, h := range hashes[1:] {
+		if !isCur(body, h) {
+			t.Errorf("commit %s is covered by the range but unmarked", h[:7])
+		}
+	}
+	if isCur(body, hashes[0]) {
+		t.Errorf("the oldest commit lies outside the range but is marked")
+	}
+	if n := strings.Count(body, `class="commit cur`); n != 2 {
+		t.Errorf("the range view should mark 2 entries, got %d", n)
+	}
+
+	// a reversed pair highlights the rev side, not the rev2 side
+	body = serve("?rev=HEAD&rev2=HEAD~1")
+	if !isCur(body, hashes[2]) {
+		t.Error("HEAD~1..HEAD covers HEAD, which should be marked")
+	}
+	if isCur(body, hashes[1]) {
+		t.Error("HEAD~1 lies outside the reversed range and should not be marked")
+	}
+
+	// a pseudo-ref view marks only the current entry
+	body = serve("?rev=HEAD&rev2=worktree")
+	if !isCur(body, "worktree") {
+		t.Error("the unstaged entry should be marked current")
+	}
+	if n := strings.Count(body, `class="commit cur`); n != 1 {
+		t.Errorf("the pseudo-ref view should mark 1 entry, got %d", n)
+	}
+}
+
 // TestHandlerMessageCards checks each commit of a range renders as one card
 // with its short hash and subject in the header and the full message in the
 // monospace body, and that worktree views show no cards.

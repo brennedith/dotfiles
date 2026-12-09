@@ -39,14 +39,20 @@ type sidebarItem struct {
 }
 
 // sidebar renders the commit list; clicking a commit diffs it against its
-// parent. A commit greys out once every file in its own diff is reviewed. The
+// parent. Every commit the current diff covers wears the current highlight;
+// a commit greys out once every file in its own diff is reviewed. The
 // unstaged and staged pseudo-refs sit at the top, matching the select order;
 // their done state is computed against the canonical view (HEAD vs the
 // pseudo-ref).
 func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
-	// resolve rev2 to a commit hash for the current-entry check; pseudo-refs
-	// and unresolvable refs match nothing in the commit list
+	covered := map[string]bool{}
+	for _, h := range a.repo.CoveredCommits(rev, rev2) {
+		covered[h] = true
+	}
+	// resolve rev2 to a commit hash for the single-current-entry check used
+	// when the covered set is empty; pseudo-refs and unresolvable refs match
+	// nothing in the commit list
 	reviewHash := rev2
 	if h, ok := a.repo.CommitHashFor(rev2); ok {
 		reviewHash = h
@@ -108,7 +114,7 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Display: urlQ(display),
 			Context: context,
 			Commit:  c.Hash,
-			Cur:     c.Hash == reviewHash,
+			Cur:     covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash),
 			Done:    done,
 			Hash:    c.Hash[:7],
 			Label:   c.Subject,
