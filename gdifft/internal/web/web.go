@@ -192,28 +192,37 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	title := "difftastic — " + refLabel(rev) + " vs " + refLabel(rev2)
 	files, ferr := a.repo.ChangedFiles(rev, rev2)
+	seen := a.store.Reviewed(a.repo.ContentKey(rev2))
+	reviewed := 0
+	for _, f := range files {
+		if seen[f.Path] {
+			reviewed++
+		}
+	}
 	themeOpts := make([]Ref, len(ansi.Themes))
 	for i, t := range ansi.Themes {
 		themeOpts[i] = Ref{t.Name, t.Name}
 	}
 	syntaxOpts := []Ref{{"on", "on"}, {"off", "off"}}
 	data := pageData{
-		Title:      title,
-		RepoDir:    a.repo.Dir,
-		Theme:      themeName,
-		RevOpts:    template.HTML(options(a.refs, rev)),
-		Rev2Opts:   template.HTML(options(a.refs, rev2)),
-		ThemeOpts:  template.HTML(options(themeOpts, themeName)),
-		WidthMin:   widthMin,
-		WidthMax:   widthMax,
-		Width:      width,
-		Context:    context,
-		SyntaxOpts: template.HTML(options(syntaxOpts, syntaxHighlight)),
-		Sidebar:    template.HTML(a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight)),
-		Msgs:       template.HTML(a.messagesHTML(rev, rev2)),
-		FileCount:  len(files),
-		FileTree:   template.HTML(a.fileTree(files, rev2)),
-		Body:       template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI())),
+		Title:       title,
+		RepoDir:     a.repo.Dir,
+		Theme:       themeName,
+		RevOpts:     template.HTML(options(a.refs, rev)),
+		Rev2Opts:    template.HTML(options(a.refs, rev2)),
+		ThemeOpts:   template.HTML(options(themeOpts, themeName)),
+		WidthMin:    widthMin,
+		WidthMax:    widthMax,
+		Width:       width,
+		Context:     context,
+		SyntaxOpts:  template.HTML(options(syntaxOpts, syntaxHighlight)),
+		Sidebar:     template.HTML(a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight)),
+		Msgs:        template.HTML(a.messagesHTML(rev, rev2)),
+		FileCount:   len(files),
+		Reviewed:    reviewed,
+		CommitCount: len(a.repo.Commits()),
+		FileTree:    template.HTML(a.fileTree(files, rev2)),
+		Body:        template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI())),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(render("page.html", data)))

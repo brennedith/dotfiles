@@ -1,1 +1,1 @@
-<div class="msgs">{{range .}}<div class="msg">{{.}}</div>{{end}}</div>
+<div class="msgs">{{range .}}<details class="msg-card" open><summary><svg class="chev-ic" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg><span class="msg-hash">{{.Hash}}</span><span class="msg-subj">{{.Subject}}</span></summary><pre class="msg-body">{{.Body}}</pre></details>{{end}}</div>

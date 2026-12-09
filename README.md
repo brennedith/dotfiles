@@ -19,7 +19,9 @@ swap button exchanges the two sides. Review state persists in the repo's git
 dir and never enters the worktree. It is keyed by the content of the diff
 (git patch-id), so it survives a rebase that does not change the diff.
 The topbar also picks difftastic's syntax highlighting (on/off, on by
-default) and the context line count (default 3).
+default) and the context line count (default 3); the width field sets the
+diff width in characters, and the Fit button sets it to the largest value
+that fits the window.
 
 When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
 `.github/`), the stats row gains one chip per owner group: the group, how

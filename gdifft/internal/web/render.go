@@ -106,31 +106,39 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 
 // headData is one section header as the template sees it.
 type headData struct {
-	I     int
-	Path  string
-	Done  bool
-	Bin   bool
-	Add   int
-	Del   int
-	Rev2  template.URL
-	PathQ template.URL
-	Back  template.URL
-	Label string
+	I      int
+	Dir    string
+	File   string
+	Status string
+	Done   bool
+	Bin    bool
+	Add    int
+	Del    int
+	Rev2   template.URL
+	PathQ  template.URL
+	Back   template.URL
+	Label  string
 }
 
-// sectionHead renders the sticky header bar for one file section.
+// sectionHead renders the header bar for one file section: the chevron, the
+// status badge, the path with its directory muted, the line counts and the
+// review pill.
 func sectionHead(i int, f git.File, isDone bool, rev2, back string) string {
 	d := headData{
-		I:     i,
-		Path:  f.Path,
-		Done:  isDone,
-		Rev2:  urlQ(rev2),
-		PathQ: urlQ(f.Path),
-		Back:  urlQ(back),
-		Label: "reviewed",
+		I:      i,
+		File:   f.Path,
+		Status: f.Status,
+		Done:   isDone,
+		Rev2:   urlQ(rev2),
+		PathQ:  urlQ(f.Path),
+		Back:   urlQ(back),
+		Label:  "Mark reviewed",
+	}
+	if slash := strings.LastIndex(f.Path, "/"); slash >= 0 {
+		d.Dir, d.File = f.Path[:slash+1], f.Path[slash+1:]
 	}
 	if isDone {
-		d.Label = "unreview"
+		d.Label = "\u2713 Reviewed"
 	}
 	if f.Added == nil {
 		d.Bin = true
@@ -194,18 +202,14 @@ type statsData struct {
 	Dt    float64
 	Add   int
 	Del   int
+	Rev   string
+	Rev2  string
 	Chips template.HTML
 }
 
 type bodyErrData struct{ Err string }
 
 type emptyData struct{ Rev, Rev2 string }
-
-type dirItemData struct {
-	Attr template.HTMLAttr
-	Pad  int
-	Name string
-}
 
 // secData is one file section as the template sees it. Done sections keep
 // their data-diff URL so un-reviewing can still fetch the diff; Wrap is empty
@@ -246,11 +250,6 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 	eager := eagerSections
 	for _, item := range items {
 		if item.dir {
-			out = append(out, render("dir-item.html", dirItemData{
-				Attr: template.HTMLAttr(dirPrefixAttr(item.prefix, found)),
-				Pad:  12 + item.depth*12,
-				Name: strings.TrimSuffix(item.name, "/"),
-			}))
 			continue
 		}
 		l := item.leaf
@@ -286,16 +285,35 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 		Dt:    dt,
 		Add:   add,
 		Del:   dele,
+		Rev:   refLabel(rev),
+		Rev2:  refLabel(rev2),
 		Chips: template.HTML(a.ownerChips(files)),
 	}) + strings.Join(out, "")
 }
 
+// msgCard is one commit message as the card template sees it: the short hash
+// and subject in the header, the full message in the monospace body.
+type msgCard struct {
+	Hash    string
+	Subject string
+	Body    string
+}
+
+// messagesHTML renders one collapsible card per commit in the range; the
+// first line of each git message carries the short hash and subject, the
+// card's header, and the rest is the full message.
 func (a *App) messagesHTML(rev, rev2 string) string {
 	msgs := a.repo.CommitMessages(rev, rev2)
 	if len(msgs) == 0 {
 		return ""
 	}
-	return render("messages.html", msgs)
+	cards := make([]msgCard, 0, len(msgs))
+	for _, m := range msgs {
+		head, body, _ := strings.Cut(m, "\n")
+		hash, subject, _ := strings.Cut(head, " ")
+		cards = append(cards, msgCard{Hash: hash, Subject: subject, Body: body})
+	}
+	return render("messages.html", cards)
 }
 
 type leafInfo struct {

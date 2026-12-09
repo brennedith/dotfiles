@@ -200,7 +200,7 @@ func TestSectionHead(t *testing.T) {
 	if !strings.Contains(got, `id="f0"`) {
 		t.Errorf("missing anchor id: %s", got)
 	}
-	if !strings.Contains(got, "reviewed") {
+	if !strings.Contains(got, "Mark reviewed") {
 		t.Errorf("missing reviewed label: %s", got)
 	}
 	if !strings.Contains(got, "/toggle?rev2=worktree") || !strings.Contains(got, "path=a.txt") {
@@ -209,13 +209,33 @@ func TestSectionHead(t *testing.T) {
 	if !strings.Contains(got, `class="head"`) {
 		t.Errorf("missing head class: %s", got)
 	}
+	if !strings.Contains(got, `class="chev"`) || !strings.Contains(got, `aria-expanded="true"`) {
+		t.Errorf("missing the expand chevron: %s", got)
+	}
+	if !strings.Contains(got, `st stM`) {
+		t.Errorf("missing the status badge: %s", got)
+	}
+	// the badge sits before the path, whose directory part renders muted
+	// and whose filename renders bold, as the example's rows do
+	badge := strings.Index(got, `class="st stM"`)
+	path := strings.Index(got, `class="path"`)
+	if badge < 0 || path < 0 || badge > path {
+		t.Errorf("the status badge should precede the path: %s", got)
+	}
+	nested := sectionHead(0, git.File{Path: "src/sub/a.txt", Status: "A", Added: intPtr(1), Deleted: intPtr(0)}, false, "worktree", "/")
+	if !strings.Contains(nested, `<span class="pdir">src/sub/</span><span class="pfile">a.txt</span>`) {
+		t.Errorf("the path should split into a muted dir and a bold file: %s", nested)
+	}
 
 	done := sectionHead(0, f, true, "worktree", "/")
-	if !strings.Contains(done, "unreview") {
-		t.Errorf("done section should offer unreview: %s", done)
+	if !strings.Contains(done, "\u2713 Reviewed") {
+		t.Errorf("done section should carry the reviewed pill: %s", done)
 	}
 	if !strings.Contains(done, `class="head done"`) {
 		t.Errorf("done section should carry the done class: %s", done)
+	}
+	if !strings.Contains(done, `aria-expanded="false"`) {
+		t.Errorf("done section should start collapsed: %s", done)
 	}
 
 	spaced := git.File{Path: "a b&c.txt", Status: "M", Added: intPtr(1), Deleted: intPtr(0)}
@@ -349,8 +369,8 @@ func TestHandlerSmoke(t *testing.T) {
 }
 
 // TestHandlerRepoToplevel serves the page with two different side pairs and
-// checks each render shows the repo toplevel, resolved at startup, on one
-// line directly above the heading.
+// checks each render shows the repo toplevel, resolved at startup, as the
+// first line of the main pane; the page carries no heading of its own.
 func TestHandlerRepoToplevel(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\n")
@@ -374,8 +394,137 @@ func TestHandlerRepoToplevel(t *testing.T) {
 			t.Errorf("%s: page should show the toplevel %q: %s", qs, repo.Dir, body)
 			continue
 		}
-		if h1 := strings.Index(body, "<h1>"); h1 < at {
-			t.Errorf("%s: the toplevel line should sit above the heading", qs)
+		mainOpen := `<main class="main">`
+		mainAt := strings.Index(body, mainOpen)
+		if mainAt < 0 || mainAt > at {
+			t.Errorf("%s: the toplevel line should sit inside the main pane", qs)
+			continue
+		}
+		if gap := strings.TrimSpace(body[mainAt+len(mainOpen) : at]); gap != "" {
+			t.Errorf("%s: the toplevel line should open the main pane, found %q first", qs, gap)
+		}
+		if strings.Contains(body, "<h1>") {
+			t.Errorf("%s: the page should carry no heading", qs)
+		}
+	}
+}
+
+// TestHandlerFilesCounter checks the FILES header carries the live reviewed
+// counter for the current view and the COMMITS header the number of commits
+// listed, with the old Review box and progress bar gone.
+func TestHandlerFilesCounter(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	writeFile(t, repo, "b.txt", "new\n")
+	seedReview(t, `{"worktree":["a.txt"]}`)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `Files <span class="files-count" id="filesCount">1/2 reviewed</span>`) {
+		t.Error("the FILES header should carry the reviewed counter")
+	}
+	if !strings.Contains(body, `Commits <span class="files-count">1</span>`) {
+		t.Error("the COMMITS header should carry the commit count")
+	}
+	if strings.Contains(body, "progress") || strings.Contains(body, "review-box") {
+		t.Error("the Review box and progress bar should be gone")
+	}
+}
+
+// TestHandlerMessageCards checks each commit of a range renders as one card
+// with its short hash and subject in the header and the full message in the
+// monospace body, and that worktree views show no cards.
+func TestHandlerMessageCards(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "b.txt", "two\n")
+	commitAll(t, repo, "add b\n\nthe body line")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	hash := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	parent := gitIn(t, repo.Dir, "rev-parse", "HEAD~1")
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev="+parent+"&rev2="+hash, nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<details class="msg-card" open>`) {
+		t.Error("each commit should render as an open card")
+	}
+	if !strings.Contains(body, `<span class="msg-hash">`+hash[:7]+`</span>`) {
+		t.Error("the card header should carry the short hash")
+	}
+	if !strings.Contains(body, `<span class="msg-subj">add b</span>`) {
+		t.Error("the card header should carry the subject")
+	}
+	if !strings.Contains(body, "the body line") {
+		t.Error("the card body should carry the full message")
+	}
+
+	rec = httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if strings.Contains(rec.Body.String(), `<details class="msg-card"`) {
+		t.Error("worktree views should show no message cards")
+	}
+}
+
+// TestHandlerExpandCollapse checks every file section carries a chevron, the
+// reviewed section starts collapsed behind its pill and the unreviewed one
+// starts expanded, and the stats row carries the Expand all and Collapse all
+// buttons plus the sidebar toggle and Fit in the topbar.
+func TestHandlerExpandCollapse(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	writeFile(t, repo, "b.txt", "new\n")
+	seedReview(t, `{"worktree":["a.txt"]}`)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if n := strings.Count(body, `class="chev"`); n != 2 {
+		t.Errorf("every section should carry a chevron, got %d", n)
+	}
+	if n := strings.Count(body, `<div class="file-sec collapsed"`); n != 1 {
+		t.Errorf("the reviewed section should start collapsed, got %d", n)
+	}
+	if n := strings.Count(body, `>Mark reviewed</a>`); n != 1 {
+		t.Errorf("the unreviewed section should offer Mark reviewed, got %d", n)
+	}
+	if n := strings.Count(body, ">\u2713 Reviewed</a>"); n != 1 {
+		t.Errorf("the reviewed section should show the reviewed pill, got %d", n)
+	}
+	for _, want := range []string{
+		`id="expandAll">Expand all</button>`,
+		`id="collapseAll">Collapse all</button>`,
+		`id="sideToggle"`,
+		`id="fitBtn"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s", want)
 		}
 	}
 }
@@ -659,8 +808,8 @@ func TestHandlerNoCodeOwnerChips(t *testing.T) {
 			t.Errorf("markup should be unchanged without a CODEOWNERS file, found %s", attr)
 		}
 	}
-	if !strings.Contains(body, "changed file(s)") {
-		t.Error("the stats row should render as before")
+	if !strings.Contains(body, "files changed") {
+		t.Error("the stats row should name the changed file count")
 	}
 }
 
@@ -783,15 +932,19 @@ func TestHandlerOwnerFilterMarkup(t *testing.T) {
 			t.Errorf("%s should appear once per container, got %d", want, n)
 		}
 	}
-	// directory labels carry their path prefix, so the filter can hide the
-	// ones left without visible files
+	// directory labels exist only in the sidebar tree and carry their path
+	// prefix, so the filter can hide the ones left without visible files;
+	// the main pane lists flat sections, so no div-based label renders
+	if strings.Contains(body, `<div class="dir"`) {
+		t.Error("the main pane should not repeat the file tree's directory labels")
+	}
 	for _, want := range []string{
 		`data-prefix="src/"`,
 		`data-prefix="src/sub/"`,
 		`data-prefix="docs/"`,
 	} {
-		if n := strings.Count(body, want); n != 2 {
-			t.Errorf("%s should appear once per container, got %d", want, n)
+		if n := strings.Count(body, want); n != 1 {
+			t.Errorf("%s should appear once, in the sidebar tree, got %d", want, n)
 		}
 	}
 }
