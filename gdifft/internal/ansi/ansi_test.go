@@ -3,12 +3,12 @@ package ansi
 import "testing"
 
 func TestToHTML(t *testing.T) {
-	th, ok := Lookup("dracula")
+	th, ok := Lookup("graphite")
 	if !ok {
-		t.Fatal("dracula theme missing")
+		t.Fatal("graphite theme missing")
 	}
 	got := ToHTML("\x1b[1;31mred\x1b[0m plain", th.Palette)
-	want := `<span style="color:#ff5555;font-weight:700">red</span> plain`
+	want := `<span style="color:#bf616a;font-weight:700">red</span> plain`
 	if got != want {
 		t.Errorf("ToHTML = %q, want %q", got, want)
 	}
@@ -23,8 +23,8 @@ func TestToHTMLEscapes(t *testing.T) {
 }
 
 func TestLookup(t *testing.T) {
-	if _, ok := Lookup("alucard"); !ok {
-		t.Error("alucard theme missing")
+	if _, ok := Lookup("paper"); !ok {
+		t.Error("paper theme missing")
 	}
 	if _, ok := Lookup("nope"); ok {
 		t.Error("unknown theme should not be found")

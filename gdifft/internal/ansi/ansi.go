@@ -24,20 +24,20 @@ type Theme struct {
 
 // Themes are the palettes the page offers.
 var Themes = []Theme{
-	{"dracula", "dark", []string{
-		"#000000", "#ff5555", "#50fa7b", "#f1fa8c",
-		"#bd93f9", "#ff79c6", "#8be9fd", "#bbbbbb",
-		"#555555", "#ff5555", "#50fa7b", "#f1fa8c",
-		"#bd93f9", "#ff79c6", "#8be9fd", "#ffffff"}},
-	{"alucard", "light", []string{
-		"#1f1f1f", "#cb3a2a", "#14710a", "#846e15",
-		"#644ac9", "#a3144d", "#036a96", "#6c664b",
-		"#1f1f1f", "#cb3a2a", "#14710a", "#846e15",
-		"#644ac9", "#a3144d", "#036a96", "#6c664b"}},
+	{"graphite", "dark", []string{
+		"#3b4252", "#bf616a", "#a3be8c", "#ebcb8b",
+		"#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+		"#4c566a", "#bf616a", "#a3be8c", "#ebcb8b",
+		"#81a1c1", "#b48ead", "#88c0d0", "#eceff4"}},
+	{"paper", "light", []string{
+		"#2e3440", "#a4454f", "#4d8a3e", "#8a6d1a",
+		"#4a76a8", "#8e5f88", "#44879e", "#5a6372",
+		"#2e3440", "#a4454f", "#4d8a3e", "#8a6d1a",
+		"#4a76a8", "#8e5f88", "#44879e", "#5a6372"}},
 }
 
 // Default is the theme used when none is named.
-const Default = "dracula"
+const Default = "graphite"
 
 // Lookup finds a theme by name.
 func Lookup(name string) (Theme, bool) {

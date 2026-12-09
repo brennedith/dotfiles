@@ -327,7 +327,7 @@ func TestSidebarDoneSurvivesRebase(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := New(fresh, review.Open(gitDir(t)), parentAfter, hashAfter, 500)
-	got := app.sidebar(parentAfter, hashAfter, 150, 3, "dracula", "on")
+	got := app.sidebar(parentAfter, hashAfter, 150, 3, "graphite", "on")
 	if !strings.Contains(got, "done") {
 		t.Errorf("rebased commit should show done: %s", got)
 	}
@@ -345,7 +345,7 @@ func TestHandlerSmoke(t *testing.T) {
 	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
 
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&theme=dracula&width=150", nil)
+	req := httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&theme=graphite&width=150", nil)
 	app.ServeHTTP(rec, req)
 	if rec.Code != 200 {
 		t.Fatalf("status = %d, want 200", rec.Code)

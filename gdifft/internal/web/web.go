@@ -1,7 +1,7 @@
 // Package web serves the review page: every request re-renders the diff
 // server-side. Query params pick the two sides (rev/rev2), difftastic's
 // wrap width, syntax highlighting (syntax-highlight), context lines
-// (context), and the theme (dracula/alucard), which drives both difftastic's
+// (context), and the theme (graphite/paper), which drives both difftastic's
 // palette and the page theme. Header controls are a plain GET form, so each
 // change is a full server-side re-render.
 package web
