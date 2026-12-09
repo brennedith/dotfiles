@@ -1,0 +1,223 @@
+// Package web serves the review page: every request re-renders the diff
+// server-side. Query params pick the two sides (rev/rev2), difftastic's
+// wrap width, syntax highlighting (syntax-highlight), context lines
+// (context), and the theme (dracula/alucard), which drives both difftastic's
+// palette and the page theme. Header controls are a plain GET form, so each
+// change is a full server-side re-render.
+package web
+
+import (
+	"encoding/json"
+	"html"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+
+	"gdifft/internal/ansi"
+	"gdifft/internal/git"
+	"gdifft/internal/review"
+)
+
+const (
+	widthMin   = 40
+	widthMax   = 400
+	widthDef   = 150
+	contextDef = 3
+)
+
+// Ref is one dropdown entry.
+type Ref struct{ Value, Label string }
+
+// App renders pages for one repository and its review state.
+type App struct {
+	repo        *git.Repo
+	store       *review.Store
+	defaultRev  string // CLI-passed diff sides, used as page defaults
+	defaultRev2 string
+
+	mu        sync.Mutex // guards the commit-list reload and refs below
+	commitCap int        // -commits cap reapplied on every commit-list reload
+	extraRefs []Ref      // CLI-passed refs kept in the selects across reloads
+	refs      []Ref
+}
+
+// New builds the app. maxCommits is the -commits cap, reapplied every time
+// the page handler reloads the commit list. The refs list feeds the page's
+// selects: the pseudo-refs, then the loaded commits, then any CLI-passed
+// side not already in the list.
+func New(repo *git.Repo, store *review.Store, defaultRev, defaultRev2 string, maxCommits int) *App {
+	a := &App{repo: repo, store: store, defaultRev: defaultRev, defaultRev2: defaultRev2, commitCap: maxCommits}
+	// keep a CLI-passed ref visible in the selects even when it is outside
+	// the commit window or cannot be resolved
+	for _, s := range []string{defaultRev, defaultRev2} {
+		if s == "worktree" || s == "index" || s == "HEAD" {
+			continue
+		}
+		a.extraRefs = append(a.extraRefs, Ref{s, shortRef(s)})
+	}
+	a.refs = a.buildRefs()
+	return a
+}
+
+// buildRefs lists the dropdown entries: the pseudo-refs, the commits, then
+// any CLI-passed refs the commit window does not cover. Callers hold a.mu.
+func (a *App) buildRefs() []Ref {
+	entries := []Ref{
+		{"worktree", "unstaged"},
+		{"index", "staged"},
+		{"HEAD", "HEAD"},
+	}
+	for _, c := range a.repo.Commits() {
+		entries = append(entries, Ref{c.Hash, c.Label})
+	}
+	for _, e := range a.extraRefs {
+		found := false
+		for _, r := range entries {
+			if r.Value == e.Value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			entries = append(entries, e)
+		}
+	}
+	return entries
+}
+
+// ServeHTTP renders the page, one diff fragment, or the review toggle.
+func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	param := func(name, def string) string {
+		if vs, ok := q[name]; ok && len(vs) > 0 {
+			return vs[0]
+		}
+		return def
+	}
+
+	if r.URL.Path == "/diff" {
+		rev := param("rev", a.defaultRev)
+		rev2 := param("rev2", a.defaultRev2)
+		path := param("path", "")
+		themeName := param("theme", ansi.Default)
+		syntaxHighlight := parseSyntaxHighlight(param("syntax-highlight", "on"))
+		context := parseContext(param("context", strconv.Itoa(contextDef)))
+		width, _ := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
+		width = max(widthMin, min(widthMax, width))
+		if path == "" {
+			w.WriteHeader(400)
+			return
+		}
+		th, _ := ansi.Lookup(themeName)
+		blobs := a.repo.LoadBlobs(rev, rev2, []string{path})
+		tmpdir, err := os.MkdirTemp("", "difft")
+		if err != nil {
+			w.WriteHeader(500)
+			return
+		}
+		defer os.RemoveAll(tmpdir)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, context, syntaxHighlight, tmpdir)))
+		return
+	}
+
+	if r.URL.Path == "/toggle" {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		rev2, path := param("rev2", ""), param("path", "")
+		if rev2 != "" && path != "" {
+			a.store.Toggle(a.repo.ContentKey(rev2), path)
+		}
+		if param("js", "") == "1" {
+			var commitID interface{}
+			commitDone := false
+			snap := a.store.Snapshot()
+			if hash, ok := a.repo.CommitHashFor(rev2); ok {
+				for _, c := range a.repo.Commits() {
+					if c.Hash == hash {
+						commitID = hash
+						commitDone = len(c.Files) > 0
+						if commitDone {
+							key := a.repo.ContentKeyOf(hash)
+							for _, p := range c.Files {
+								if !snap[key][p] {
+									commitDone = false
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+			body, _ := json.Marshal(map[string]interface{}{
+				"commit": commitID, "commit_done": commitDone})
+			w.Header().Set("Content-Type", "application/json")
+			w.Write(body)
+			return
+		}
+		back := param("back", "/")
+		if !strings.HasPrefix(back, "/") {
+			back = "/"
+		}
+		w.Header().Set("Location", back)
+		w.WriteHeader(302)
+		return
+	}
+
+	rev := param("rev", a.defaultRev)
+	rev2 := param("rev2", a.defaultRev2)
+	themeName := param("theme", ansi.Default)
+	if _, ok := ansi.Lookup(themeName); !ok {
+		themeName = ansi.Default
+	}
+	syntaxHighlight := parseSyntaxHighlight(param("syntax-highlight", "on"))
+	context := parseContext(param("context", strconv.Itoa(contextDef)))
+	width, err := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
+	if err != nil {
+		width = widthDef
+	}
+	width = max(widthMin, min(widthMax, width))
+
+	// the commit list follows the repo: commits made while the server runs
+	// appear on the next page load
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.repo.LoadCommits(a.commitCap); err != nil {
+		w.WriteHeader(500)
+		return
+	}
+	a.refs = a.buildRefs()
+
+	title := html.EscapeString("difftastic — " + refLabel(rev) + " vs " + refLabel(rev2))
+	files, ferr := a.repo.ChangedFiles(rev, rev2)
+	themeOpts := make([]Ref, len(ansi.Themes))
+	for i, t := range ansi.Themes {
+		themeOpts[i] = Ref{t.Name, t.Name}
+	}
+	syntaxOpts := []Ref{{"on", "on"}, {"off", "off"}}
+	data := pageData{
+		Title:      title,
+		Theme:      themeName,
+		RevOpts:    options(a.refs, rev),
+		Rev2Opts:   options(a.refs, rev2),
+		ThemeOpts:  options(themeOpts, themeName),
+		WidthMin:   widthMin,
+		WidthMax:   widthMax,
+		Width:      width,
+		Context:    context,
+		SyntaxOpts: options(syntaxOpts, syntaxHighlight),
+		Sidebar:    a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight),
+		Msgs:       a.messagesHTML(rev, rev2),
+		FileCount:  len(files),
+		FileTree:   a.fileTree(files, rev2),
+		Body:       a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI()),
+	}
+	var b strings.Builder
+	if err := pageTmpl.Execute(&b, data); err != nil {
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write([]byte(b.String()))
+}

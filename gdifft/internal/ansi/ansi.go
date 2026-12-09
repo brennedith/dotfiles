@@ -1,0 +1,175 @@
+// Package ansi converts terminal output carrying SGR escape sequences into
+// styled HTML.
+package ansi
+
+import (
+	"fmt"
+	"html"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+var ansiCSI = regexp.MustCompile("\x1b\\[([0-9;]*)([A-Za-z])")
+
+// Theme holds difftastic's palette for the xterm 16-color codes (30-37/90-97)
+// it emits. DifftBg picks difftastic's --background so it emits bright codes
+// (90-97) on dark themes, normal codes on light ones.
+type Theme struct {
+	Name    string
+	DifftBg string
+	Palette []string
+}
+
+// Themes are the palettes the page offers.
+var Themes = []Theme{
+	{"dracula", "dark", []string{
+		"#000000", "#ff5555", "#50fa7b", "#f1fa8c",
+		"#bd93f9", "#ff79c6", "#8be9fd", "#bbbbbb",
+		"#555555", "#ff5555", "#50fa7b", "#f1fa8c",
+		"#bd93f9", "#ff79c6", "#8be9fd", "#ffffff"}},
+	{"alucard", "light", []string{
+		"#1f1f1f", "#cb3a2a", "#14710a", "#846e15",
+		"#644ac9", "#a3144d", "#036a96", "#6c664b",
+		"#1f1f1f", "#cb3a2a", "#14710a", "#846e15",
+		"#644ac9", "#a3144d", "#036a96", "#6c664b"}},
+}
+
+// Default is the theme used when none is named.
+const Default = "dracula"
+
+// Lookup finds a theme by name.
+func Lookup(name string) (Theme, bool) {
+	for _, t := range Themes {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return Theme{}, false
+}
+
+func color256(n int, palette []string) string {
+	if n < 16 {
+		return palette[n]
+	}
+	if n < 232 {
+		n -= 16
+		levels := [6]int{0, 95, 135, 175, 215, 255}
+		return fmt.Sprintf("#%02x%02x%02x", levels[n/36], levels[n%36/6], levels[n%6])
+	}
+	g := 8 + 10*(n-232)
+	return fmt.Sprintf("#%02x%02x%02x", g, g, g)
+}
+
+// sgrColor parses a 5;n (256-color) or 2;r;g;b (truecolor) tail after 38/48.
+func sgrColor(params []int, i int, palette []string) (string, int) {
+	if params[i] == 5 && i+2 < len(params) {
+		return color256(params[i+2], palette), i + 2
+	}
+	if params[i] == 2 && i+4 < len(params) {
+		return fmt.Sprintf("#%02x%02x%02x", params[i+2], params[i+3], params[i+4]), i + 4
+	}
+	return "", i
+}
+
+// ToHTML replicates terminal output: every run of chars carries its SGR style.
+func ToHTML(text string, palette []string) string {
+	var parts []string
+	fg, bg := "", ""
+	bold, dim, ital, undl := false, false, false, false
+
+	css := func() string {
+		var props []string
+		if fg != "" {
+			props = append(props, "color:"+fg)
+		}
+		if bg != "" {
+			props = append(props, "background-color:"+bg)
+		}
+		if bold {
+			props = append(props, "font-weight:700")
+		}
+		if dim {
+			props = append(props, "opacity:.55")
+		}
+		if ital {
+			props = append(props, "font-style:italic")
+		}
+		if undl {
+			props = append(props, "text-decoration:underline")
+		}
+		return strings.Join(props, ";")
+	}
+
+	flush := func(segment string) {
+		if segment == "" {
+			return
+		}
+		style := css()
+		esc := html.EscapeString(segment)
+		if style != "" {
+			parts = append(parts, fmt.Sprintf(`<span style="%s">%s</span>`, style, esc))
+		} else {
+			parts = append(parts, esc)
+		}
+	}
+
+	pos := 0
+	for _, m := range ansiCSI.FindAllStringSubmatchIndex(text, -1) {
+		flush(text[pos:m[0]])
+		pos = m[1]
+		if text[m[4]:m[5]] != "m" {
+			continue // non-SGR control sequence: drop it
+		}
+		var params []int
+		for _, p := range strings.Split(text[m[2]:m[3]], ";") {
+			if p != "" {
+				n, _ := strconv.Atoi(p)
+				params = append(params, n)
+			}
+		}
+		if len(params) == 0 {
+			params = []int{0}
+		}
+		for i := 0; i < len(params); i++ {
+			p := params[i]
+			switch {
+			case p == 0:
+				fg, bg = "", ""
+				bold, dim, ital, undl = false, false, false, false
+			case p == 1:
+				bold = true
+			case p == 2:
+				dim = true
+			case p == 3:
+				ital = true
+			case p == 4:
+				undl = true
+			case p == 22:
+				bold, dim = false, false
+			case p == 23:
+				ital = false
+			case p == 24:
+				undl = false
+			case p >= 30 && p <= 37:
+				fg = palette[p-30]
+			case p == 39:
+				fg = ""
+			case p >= 90 && p <= 97:
+				fg = palette[p-90+8]
+			case p >= 40 && p <= 47:
+				bg = palette[p-40]
+			case p == 49:
+				bg = ""
+			case p >= 100 && p <= 107:
+				bg = palette[p-100+8]
+			case p == 38 && i+1 < len(params):
+				fg, i = sgrColor(params, i+1, palette)
+			case p == 48 && i+1 < len(params):
+				bg, i = sgrColor(params, i+1, palette)
+			}
+		}
+	}
+	flush(text[pos:])
+	return strings.Join(parts, "")
+}

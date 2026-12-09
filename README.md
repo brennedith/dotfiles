@@ -27,7 +27,7 @@ The commit list shows the 500 newest commits; `-commits N` changes that and
 
 ## Build
 
-    cd gdifft && go build -o gdifft .
+    cd gdifft && go build ./cmd/gdifft
 
 ## Test
 
