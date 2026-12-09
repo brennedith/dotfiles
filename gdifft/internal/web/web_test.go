@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"gdifft/internal/ansi"
 	"gdifft/internal/git"
 	"gdifft/internal/review"
 )
@@ -327,7 +328,7 @@ func TestSidebarDoneSurvivesRebase(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := New(fresh, review.Open(gitDir(t)), parentAfter, hashAfter, 500)
-	got := app.sidebar(parentAfter, hashAfter, 150, 3, "graphite", "on")
+	got := app.sidebar(parentAfter, hashAfter, 150, 3, "graphite", "on", "side-by-side")
 	if !strings.Contains(got, "done") {
 		t.Errorf("rebased commit should show done: %s", got)
 	}
@@ -610,8 +611,14 @@ func TestHandlerTopbarOptions(t *testing.T) {
 	if !strings.Contains(body, `value="7"`) {
 		t.Error("page should carry context=7")
 	}
-	if !strings.Contains(body, "syntax-highlight=off&context=7") {
-		t.Error("sidebar links should carry the syntax-highlight and context params")
+	if !strings.Contains(body, `name="display"`) {
+		t.Error("page should carry the display control")
+	}
+	if !strings.Contains(body, `<option value="side-by-side" selected>side-by-side</option>`) {
+		t.Error("side-by-side should be the selected display value")
+	}
+	if !strings.Contains(body, "syntax-highlight=off&display=side-by-side&context=7") {
+		t.Error("sidebar links should carry the syntax-highlight, display and context params")
 	}
 
 	rec = httptest.NewRecorder()
@@ -636,6 +643,110 @@ func TestHandlerTopbarOptions(t *testing.T) {
 	body = rec.Body.String()
 	if !strings.Contains(body, `value="100"`) {
 		t.Error("a context beyond the old clamp should pass through")
+	}
+}
+
+// TestRenderWrapDisplay checks the display mode drives difftastic: the two
+// column modes keep a changed line's old and new text on one terminal line,
+// inline splits them across lines, and every valid mode renders.
+func TestRenderWrapDisplay(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "alpha\nbeta\ngamma\n")
+	commitAll(t, repo, "one")
+	writeFile(t, repo, "a.txt", "alpha\nBETA\ngamma\ndelta\n")
+	blobs := repo.LoadBlobs("HEAD", "worktree", []string{"a.txt"})
+	th, _ := ansi.Lookup(ansi.Default)
+	tmp := t.TempDir()
+	render := func(display string, i int) string {
+		return renderWrap("HEAD", "worktree", "a.txt", i, blobs, th, 150, 3, "on", display, tmp)
+	}
+
+	side := render("side-by-side", 0)
+	if strings.Contains(side, `class="error-line"`) {
+		t.Fatalf("side-by-side should render the diff: %s", side)
+	}
+	oneLine := false
+	for _, line := range strings.Split(side, "\n") {
+		if strings.Contains(line, "beta") && strings.Contains(line, "BETA") {
+			oneLine = true
+		}
+	}
+	if !oneLine {
+		t.Errorf("side-by-side should keep beta and BETA on one line: %s", side)
+	}
+
+	both := render("side-by-side-show-both", 1)
+	if strings.Contains(both, `class="error-line"`) {
+		t.Errorf("side-by-side-show-both should render the diff: %s", both)
+	}
+
+	inline := render("inline", 2)
+	if strings.Contains(inline, `class="error-line"`) {
+		t.Fatalf("inline should render the diff: %s", inline)
+	}
+	for _, line := range strings.Split(inline, "\n") {
+		if strings.Contains(line, "beta") && strings.Contains(line, "BETA") {
+			t.Errorf("inline should split the changed line across lines, found %q", line)
+		}
+	}
+	if !strings.Contains(inline, "beta") || !strings.Contains(inline, "BETA") {
+		t.Errorf("inline should carry both sides of the change: %s", inline)
+	}
+}
+
+// TestHandlerDisplayMode checks the display param reaches difftastic on both
+// render paths: the eager sections on page load and the lazy /diff fetch. An
+// omitted or unknown mode means side-by-side.
+func TestHandlerDisplayMode(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "alpha\nbeta\ngamma\n")
+	commitAll(t, repo, "one")
+	writeFile(t, repo, "a.txt", "alpha\nBETA\ngamma\ndelta\n")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	cases := []struct{ param, want string }{
+		{"", "side-by-side"},
+		{"&display=bogus", "side-by-side"},
+		{"&display=side-by-side", "side-by-side"},
+		{"&display=inline", "inline"},
+	}
+	for _, c := range cases {
+		for _, path := range []string{
+			"/?rev=HEAD&rev2=worktree" + c.param,
+			"/diff?rev=HEAD&rev2=worktree&path=a.txt" + c.param,
+		} {
+			rec := httptest.NewRecorder()
+			app.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+			if rec.Code != 200 {
+				t.Fatalf("%s: status = %d, want 200", path, rec.Code)
+			}
+			body := rec.Body.String()
+			if strings.Contains(body, `class="error-line"`) {
+				t.Errorf("%s: difft should render: %s", path, body)
+			}
+			oneLine := false
+			for _, line := range strings.Split(body, "\n") {
+				if strings.Contains(line, "beta") && strings.Contains(line, "BETA") {
+					oneLine = true
+				}
+			}
+			if c.want == "inline" && oneLine {
+				t.Errorf("%s: inline should split the changed line across lines", path)
+			}
+			if c.want == "side-by-side" && !oneLine {
+				t.Errorf("%s with %s: beta and BETA should sit on one line", path, c.want)
+			}
+		}
+	}
+
+	// the topbar select reflects the requested mode
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&display=inline", nil))
+	if !strings.Contains(rec.Body.String(), `<option value="inline" selected>inline</option>`) {
+		t.Error("the display select should select the requested mode")
 	}
 }
 

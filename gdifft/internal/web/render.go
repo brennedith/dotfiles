@@ -27,6 +27,7 @@ type sidebarItem struct {
 	Width     int
 	Theme     template.URL
 	Syntax    template.URL
+	Display   template.URL
 	Context   int
 	Commit    string
 	Cur       bool
@@ -42,7 +43,7 @@ type sidebarItem struct {
 // unstaged and staged pseudo-refs sit at the top, matching the select order;
 // their done state is computed against the canonical view (HEAD vs the
 // pseudo-ref).
-func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight string) string {
+func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
 	// resolve rev2 to a commit hash for the current-entry check; pseudo-refs
 	// and unresolvable refs match nothing in the commit list
@@ -77,6 +78,7 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Width:   width,
 			Theme:   urlQ(themeName),
 			Syntax:  urlQ(syntaxHighlight),
+			Display: urlQ(display),
 			Context: context,
 			Commit:  ps.value,
 			Cur:     rev2 == ps.value,
@@ -103,6 +105,7 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Width:   width,
 			Theme:   urlQ(themeName),
 			Syntax:  urlQ(syntaxHighlight),
+			Display: urlQ(display),
 			Context: context,
 			Commit:  c.Hash,
 			Cur:     c.Hash == reviewHash,
@@ -169,7 +172,7 @@ type wrapErrData struct{ Err string }
 
 // renderWrap renders the diff for one file as the <div class="wrap"> fragment,
 // or an error line when difft fails. i keeps the tmpdir subdirectories unique.
-func renderWrap(rev, rev2, path string, i int, blobs map[git.BlobKey][]byte, th ansi.Theme, width, context int, syntaxHighlight string, tmpdir string) string {
+func renderWrap(rev, rev2, path string, i int, blobs map[git.BlobKey][]byte, th ansi.Theme, width, context int, syntaxHighlight, display, tmpdir string) string {
 	base := filepath.Base(path)
 	oldp := filepath.Join(tmpdir, "old", strconv.Itoa(i), base)
 	newp := filepath.Join(tmpdir, "new", strconv.Itoa(i), base)
@@ -187,6 +190,7 @@ func renderWrap(rev, rev2, path string, i int, blobs map[git.BlobKey][]byte, th 
 	cmd := exec.Command("difft", "--color=always", "--width", strconv.Itoa(width),
 		"--background", th.DifftBg,
 		"--syntax-highlight", syntaxHighlight,
+		"--display", display,
 		"--context", strconv.Itoa(context), relOld, base)
 	cmd.Dir = cwd
 	var stdout, stderr bytes.Buffer
@@ -234,7 +238,7 @@ type secData struct {
 	Wrap  template.HTML
 }
 
-func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight string, files []git.File, errMsg, back string) string {
+func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string, files []git.File, errMsg, back string) string {
 	th, _ := ansi.Lookup(themeName)
 	if errMsg != "" {
 		return render("body-error.html", bodyErrData{Err: errMsg})
@@ -268,8 +272,8 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 		f := files[l.i]
 		isDone := seen[f.Path]
 		head := sectionHead(l.i, f, isDone, rev2, back)
-		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d&syntax-highlight=%s&context=%d",
-			url.QueryEscape(rev), url.QueryEscape(rev2), url.QueryEscape(f.Path), url.QueryEscape(themeName), width, url.QueryEscape(syntaxHighlight), context)
+		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d&syntax-highlight=%s&display=%s&context=%d",
+			url.QueryEscape(rev), url.QueryEscape(rev2), url.QueryEscape(f.Path), url.QueryEscape(themeName), width, url.QueryEscape(syntaxHighlight), url.QueryEscape(display), context)
 		s := secData{
 			Diff:  dataDiff,
 			Attrs: template.HTMLAttr(ownerAttrs(rules, found, f.Path)),
@@ -278,7 +282,7 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 		}
 		if !isDone && eager > 0 {
 			eager--
-			s.Wrap = template.HTML(renderWrap(rev, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, tmpdir))
+			s.Wrap = template.HTML(renderWrap(rev, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, display, tmpdir))
 		}
 		out = append(out, render("file-section.html", s))
 	}
@@ -458,6 +462,17 @@ func parseSyntaxHighlight(s string) string {
 		return "off"
 	}
 	return "on"
+}
+
+// parseDisplay accepts only difftastic's display modes; anything else means
+// side-by-side.
+func parseDisplay(s string) string {
+	for _, m := range displayModes {
+		if s == m {
+			return s
+		}
+	}
+	return displayDef
 }
 
 // parseContext reads the context param; anything unparsable falls back to

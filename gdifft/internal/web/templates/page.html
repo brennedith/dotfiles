@@ -265,6 +265,7 @@
       <button type="button" class="fit-btn" id="fitBtn" title="Set the width to the largest value that fits the window">Fit</button>
       <label>theme <select name="theme" onchange="this.form.submit()">{{.ThemeOpts}}</select></label>
       <label>syntax <select name="syntax-highlight" onchange="this.form.submit()">{{.SyntaxOpts}}</select></label>
+      <label>display <select name="display" onchange="this.form.submit()">{{.DisplayOpts}}</select></label>
       <label>context <input name="context" type="number" step="1" value="{{.Context}}" onchange="this.form.submit()"> <span class="unit">ln</span></label>
     </span>
   </form>

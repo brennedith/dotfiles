@@ -19,7 +19,8 @@ swap button exchanges the two sides. Review state persists in the repo's git
 dir and never enters the worktree. It is keyed by the content of the diff
 (git patch-id), so it survives a rebase that does not change the diff.
 The topbar also picks difftastic's syntax highlighting (on/off, on by
-default) and the context line count (default 3); the width field sets the
+default), the display mode (side-by-side by default, side-by-side-show-both
+or inline) and the context line count (default 3); the width field sets the
 diff width in characters, and the Fit button sets it to the largest value
 that fits the window. The sidebar toggle collapses the files and commits
 list and its state persists per browser origin; the Files heading counts

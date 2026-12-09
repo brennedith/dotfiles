@@ -13,6 +13,7 @@ type pageData struct {
 	Rev2Opts    template.HTML
 	ThemeOpts   template.HTML
 	SyntaxOpts  template.HTML
+	DisplayOpts template.HTML
 	WidthMin    int
 	WidthMax    int
 	Width       int

@@ -1,9 +1,9 @@
 // Package web serves the review page: every request re-renders the diff
 // server-side. Query params pick the two sides (rev/rev2), difftastic's
-// wrap width, syntax highlighting (syntax-highlight), context lines
-// (context), and the theme (graphite/paper), which drives both difftastic's
-// palette and the page theme. Header controls are a plain GET form, so each
-// change is a full server-side re-render.
+// wrap width, display mode (display), syntax highlighting (syntax-highlight),
+// context lines (context), and the theme (graphite/paper), which drives both
+// difftastic's palette and the page theme. Header controls are a plain GET
+// form, so each change is a full server-side re-render.
 package web
 
 import (
@@ -25,7 +25,12 @@ const (
 	widthMax   = 400
 	widthDef   = 150
 	contextDef = 3
+	displayDef = "side-by-side"
 )
+
+// displayModes are difftastic's display modes the page offers; json is left
+// out because the page renders difftastic's ANSI output.
+var displayModes = []string{"side-by-side", "side-by-side-show-both", "inline"}
 
 // Ref is one dropdown entry.
 type Ref struct{ Value, Label string }
@@ -102,6 +107,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rev2 := param("rev2", a.defaultRev2)
 		path := param("path", "")
 		themeName := param("theme", ansi.Default)
+		display := parseDisplay(param("display", displayDef))
 		syntaxHighlight := parseSyntaxHighlight(param("syntax-highlight", "on"))
 		context := parseContext(param("context", strconv.Itoa(contextDef)))
 		width, _ := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
@@ -119,7 +125,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer os.RemoveAll(tmpdir)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, context, syntaxHighlight, tmpdir)))
+		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, context, syntaxHighlight, display, tmpdir)))
 		return
 	}
 
@@ -172,6 +178,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, ok := ansi.Lookup(themeName); !ok {
 		themeName = ansi.Default
 	}
+	display := parseDisplay(param("display", displayDef))
 	syntaxHighlight := parseSyntaxHighlight(param("syntax-highlight", "on"))
 	context := parseContext(param("context", strconv.Itoa(contextDef)))
 	width, err := strconv.Atoi(param("width", strconv.Itoa(widthDef)))
@@ -212,6 +219,10 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		themeOpts[i] = Ref{t.Name, t.Name}
 	}
 	syntaxOpts := []Ref{{"on", "on"}, {"off", "off"}}
+	displayOpts := make([]Ref, len(displayModes))
+	for i, m := range displayModes {
+		displayOpts[i] = Ref{m, m}
+	}
 	data := pageData{
 		Title:       title,
 		RepoDir:     a.repo.Dir,
@@ -224,7 +235,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Width:       width,
 		Context:     context,
 		SyntaxOpts:  template.HTML(options(syntaxOpts, syntaxHighlight)),
-		Sidebar:     template.HTML(a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight)),
+		DisplayOpts: template.HTML(options(displayOpts, display)),
+		Sidebar:     template.HTML(a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight, display)),
 		Msgs:        template.HTML(a.messagesHTML(rev, rev2)),
 		FileCount:   len(files),
 		Reviewed:    reviewed,
@@ -232,7 +244,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		PendingDel:  pendingDel,
 		CommitCount: len(a.repo.Commits()),
 		FileTree:    template.HTML(a.fileTree(files, rev2)),
-		Body:        template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI())),
+		Body:        template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, display, files, ferr, r.URL.RequestURI())),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(render("page.html", data)))
