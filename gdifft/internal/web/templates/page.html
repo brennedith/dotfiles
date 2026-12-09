@@ -83,15 +83,16 @@
   .bar input[name="width"], .bar input[name="context"] { width: 62px; cursor: text; }
   .bar .unit { color: var(--muted); font-size: 11.5px; font-weight: 500; }
 
-  .layout { display: grid; grid-template-columns: 272px minmax(0, 1fr); align-items: start; }
-  body.side-hidden .layout { grid-template-columns: minmax(0, 1fr); }
-  body.side-hidden .side { display: none; }
+  .layout { display: grid; grid-template-columns: 272px minmax(0, 1fr); align-items: start; transition: grid-template-columns .25s ease; }
+  body.side-hidden .layout { grid-template-columns: 0px minmax(0, 1fr); }
   .side {
     position: sticky; top: var(--barh); height: calc(100vh - var(--barh));
     display: flex; flex-direction: column; overflow: hidden;
     border-right: 1px solid var(--border);
     background: var(--panel2);
+    transition: border-color .25s ease, border-right-width .25s ease;
   }
+  body.side-hidden .side { border-right-width: 0; border-right-color: transparent; }
   .side-sections { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   .files-sec { flex: 0 0 65%; min-height: 0; display: flex; flex-direction: column; }
   .commits-sec { flex: 1 1 35%; min-height: 0; display: flex; flex-direction: column; }
@@ -222,13 +223,16 @@
   .wrap { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .3s ease, opacity .3s ease; }
   .wrap.collapsed { grid-template-rows: 0fr; opacity: 0; }
   .wrap-inner { min-height: 0; overflow: hidden; }
-  .wrap-inner pre.term { overflow-x: auto; }
+  /* the declared columns plus the horizontal padding: box-sizing is border-box,
+     so a bare Nch width would starve the content box by the padding */
+  .wrap-inner pre.term { width: calc(var(--term-w) * 1ch + var(--term-pad) * 2); overflow-x: auto; }
 
   .rev { font: 600 11px var(--sans); color: var(--muted); text-decoration: none; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 13px; margin-left: auto; transition: all .15s ease; white-space: nowrap; }
   .rev:hover { color: var(--fg); border-color: var(--accent); }
 
   pre.term {
-    margin: 0; padding: 14px 16px; max-width: 100%;
+    --term-pad: 16px;
+    margin: 0; padding: 14px var(--term-pad); max-width: 100%;
     overflow-x: auto; background: transparent;
     font: 12.5px/1.55 var(--mono); color: var(--fg);
   }
@@ -248,6 +252,7 @@
   }
 </style>
 <body class="theme-{{.Theme}}">
+<script>try{if(localStorage.getItem("gdifft-side")==="hidden"){document.body.classList.add("side-hidden")}}catch(e){}</script>
 <header class="bar">
   <form class="bar-form" method="get">
     <button type="button" class="side-toggle" id="sideToggle" title="Hide or show the files and commits sidebar" aria-label="Toggle sidebar"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M6.25 2.75v10.5"/></svg></button>
@@ -268,7 +273,7 @@
   <nav class="side{{if not .FileCount}} no-files{{end}}" aria-label="Files and commits">
     <div class="side-sections">
       <div class="files-sec">
-        <div class="side-head files-head">Files <span class="files-count" id="filesCount">{{.Reviewed}}/{{.FileCount}} reviewed</span></div>
+        <div class="side-head files-head">Files <span class="files-count" id="filesCount">{{.Reviewed}}/{{.FileCount}} reviewed{{if lt .Reviewed .FileCount}} &middot; +{{.PendingAdd}} &minus;{{.PendingDel}} left{{end}}</span></div>
         <div class="files">{{.FileTree}}</div>
       </div>
       <div class="commits-sec">
@@ -331,7 +336,8 @@
   document.addEventListener("scroll", hideTip, true);
 
   document.getElementById("sideToggle").addEventListener("click", function () {
-    document.body.classList.toggle("side-hidden");
+    var hidden = document.body.classList.toggle("side-hidden");
+    try { localStorage.setItem("gdifft-side", hidden ? "hidden" : "open"); } catch (e) {}
   });
 
   document.getElementById("fitBtn").addEventListener("click", function () {
@@ -363,7 +369,9 @@
     }
     probe.textContent = "0000000000";
     document.body.appendChild(probe);
-    var chPx = probe.offsetWidth / 10;
+    // offsetWidth rounds to whole pixels; a tenth of a pixel per char adds up
+    // across the width and Fit would pick one column too many
+    var chPx = probe.getBoundingClientRect().width / 10;
     probe.remove();
     if (!(chPx > 0)) { return; }
     input.value = Math.max(min, Math.min(max, Math.floor(avail / chPx)));
@@ -374,11 +382,18 @@
     var el = document.getElementById("filesCount");
     if (!el) { return; }
     var secs = document.querySelectorAll(".file-sec");
-    var total = secs.length, done = 0;
+    var total = secs.length, done = 0, add = 0, del = 0;
     for (var i = 0; i < total; i++) {
-      if (secs[i].querySelector("h2.done")) { done++; }
+      var h2 = secs[i].querySelector("h2");
+      if (h2 && h2.classList.contains("done")) { done++; continue; }
+      if (h2) {
+        add += parseInt(h2.getAttribute("data-add"), 10) || 0;
+        del += parseInt(h2.getAttribute("data-del"), 10) || 0;
+      }
     }
-    el.textContent = done + "/" + total + " reviewed";
+    var txt = done + "/" + total + " reviewed";
+    if (done < total) { txt += " \u00b7 +" + add + " \u2212" + del + " left"; }
+    el.textContent = txt;
   }
 
   function loadDiff(sec) {

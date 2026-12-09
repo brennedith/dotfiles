@@ -249,3 +249,40 @@ func TestChangedFilesSameSide(t *testing.T) {
 		t.Errorf("worktree vs worktree should be empty, got %v", files)
 	}
 }
+
+// TestLoadCommitsLineStats checks each loaded commit carries the summed +/−
+// lines of its own diff, with binary files contributing nothing.
+func TestLoadCommitsLineStats(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "a.txt", "one\ntwo\nthree\n")
+	if err := os.WriteFile(filepath.Join(repo.Dir, "blob.bin"), []byte{0x00, 0x01, 0x02}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, repo, "extend a, add blob")
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "trim a")
+
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	commits := repo.Commits()
+	if len(commits) != 3 {
+		t.Fatalf("got %d commits, want 3", len(commits))
+	}
+	trim, extend, add := commits[0], commits[1], commits[2]
+	if trim.Subject != "trim a" || trim.Add != 0 || trim.Del != 2 {
+		t.Errorf("trim a = %+v, want +0 −2", trim)
+	}
+	if extend.Subject != "extend a, add blob" || extend.Add != 2 || extend.Del != 0 {
+		t.Errorf("extend a, add blob = %+v, want +2 −0", extend)
+	}
+	if add.Subject != "add a" || add.Add != 1 || add.Del != 0 {
+		t.Errorf("add a = %+v, want +1 −0", add)
+	}
+	// the file list still carries every changed path, binary included
+	if len(extend.Files) != 2 {
+		t.Errorf("extend commit files = %v, want two entries", extend.Files)
+	}
+}

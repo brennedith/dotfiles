@@ -194,9 +194,17 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	files, ferr := a.repo.ChangedFiles(rev, rev2)
 	seen := a.store.Reviewed(a.repo.ContentKey(rev2))
 	reviewed := 0
+	pendingAdd, pendingDel := 0, 0
 	for _, f := range files {
 		if seen[f.Path] {
 			reviewed++
+			continue
+		}
+		if f.Added != nil {
+			pendingAdd += *f.Added
+		}
+		if f.Deleted != nil {
+			pendingDel += *f.Deleted
 		}
 	}
 	themeOpts := make([]Ref, len(ansi.Themes))
@@ -220,6 +228,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Msgs:        template.HTML(a.messagesHTML(rev, rev2)),
 		FileCount:   len(files),
 		Reviewed:    reviewed,
+		PendingAdd:  pendingAdd,
+		PendingDel:  pendingDel,
 		CommitCount: len(a.repo.Commits()),
 		FileTree:    template.HTML(a.fileTree(files, rev2)),
 		Body:        template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, files, ferr, r.URL.RequestURI())),

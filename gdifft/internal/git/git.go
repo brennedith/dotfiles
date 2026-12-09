@@ -32,13 +32,16 @@ type Repo struct {
 	commits []Commit   // newest first
 }
 
-// Commit is one entry of the loaded log.
+// Commit is one entry of the loaded log. Add and Del sum the commit's own
+// diff; binary files contribute nothing.
 type Commit struct {
 	Hash    string
 	Parent  string
 	Label   string
 	Subject string
 	Files   []string
+	Add     int
+	Del     int
 
 	key     string // git patch-id of the diff, stable across rebases
 	keyDone bool
@@ -202,12 +205,12 @@ func (r *Repo) ContentKey(rev string) string {
 	return r.ContentKeyOf(hash)
 }
 
-// LoadCommits reads up to maxCommits commits (-1 = all) with their parents
-// and files, newest first, replacing the loaded list. Content keys carry
-// over by hash, so a reload does not recompute patch-ids for commits it has
-// already seen.
+// LoadCommits reads up to maxCommits commits (-1 = all) with their parents,
+// files and line-count sums, newest first, replacing the loaded list. Content
+// keys carry over by hash, so a reload does not recompute patch-ids for
+// commits it has already seen.
 func (r *Repo) LoadCommits(maxCommits int) error {
-	args := []string{"log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only"}
+	args := []string{"log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--numstat", "--no-renames"}
 	if maxCommits > 0 {
 		args = append(args, "-"+strconv.Itoa(maxCommits))
 	}
@@ -233,7 +236,20 @@ func (r *Repo) LoadCommits(maxCommits int) error {
 				})
 				cur = &commits[len(commits)-1]
 			} else if line != "" && cur != nil {
-				cur.Files = append(cur.Files, line)
+				// numstat rows: added, deleted, path; "-" for a binary file
+				parts := strings.SplitN(line, "\t", 3)
+				if len(parts) < 3 {
+					continue
+				}
+				if parts[0] != "-" {
+					n, _ := strconv.Atoi(parts[0])
+					cur.Add += n
+				}
+				if parts[1] != "-" {
+					n, _ := strconv.Atoi(parts[1])
+					cur.Del += n
+				}
+				cur.Files = append(cur.Files, parts[2])
 			}
 		}
 	}

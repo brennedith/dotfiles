@@ -21,7 +21,10 @@ dir and never enters the worktree. It is keyed by the content of the diff
 The topbar also picks difftastic's syntax highlighting (on/off, on by
 default) and the context line count (default 3); the width field sets the
 diff width in characters, and the Fit button sets it to the largest value
-that fits the window.
+that fits the window. The sidebar toggle collapses the files and commits
+list and its state persists per browser origin; the Files heading counts
+reviewed files and the lines left to review, and hovering a commit shows
+the +/− totals of its own diff.
 
 When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
 `.github/`), the stats row gains one chip per owner group: the group, how

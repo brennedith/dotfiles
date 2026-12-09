@@ -21,6 +21,8 @@ type pageData struct {
 	Msgs        template.HTML
 	FileCount   int
 	Reviewed    int
+	PendingAdd  int // summed lines of the not-yet-reviewed files
+	PendingDel  int
 	CommitCount int
 	FileTree    template.HTML
 	Body        template.HTML

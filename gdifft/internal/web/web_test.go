@@ -410,14 +410,18 @@ func TestHandlerRepoToplevel(t *testing.T) {
 }
 
 // TestHandlerFilesCounter checks the FILES header carries the live reviewed
-// counter for the current view and the COMMITS header the number of commits
-// listed, with the old Review box and progress bar gone.
+// counter with the pending line sums for the current view and the COMMITS
+// header the number of commits listed, with the old Review box and progress
+// bar gone. Binary files count as files but contribute no lines.
 func TestHandlerFilesCounter(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\n")
 	commitAll(t, repo, "add a")
 	writeFile(t, repo, "a.txt", "one\ntwo\n")
 	writeFile(t, repo, "b.txt", "new\n")
+	if err := os.WriteFile(filepath.Join(repo.Dir, "blob.bin"), []byte{0x00, 0x01, 0x02}, 0644); err != nil {
+		t.Fatal(err)
+	}
 	seedReview(t, `{"worktree":["a.txt"]}`)
 	if err := repo.LoadCommits(500); err != nil {
 		t.Fatal(err)
@@ -430,14 +434,63 @@ func TestHandlerFilesCounter(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, `Files <span class="files-count" id="filesCount">1/2 reviewed</span>`) {
-		t.Error("the FILES header should carry the reviewed counter")
+	// a.txt (+1) is reviewed; b.txt (+1) and the binary file are pending
+	if !strings.Contains(body, `Files <span class="files-count" id="filesCount">1/3 reviewed &middot; +1 &minus;0 left</span>`) {
+		t.Error("the FILES header should carry the reviewed counter and the pending line sums")
 	}
 	if !strings.Contains(body, `Commits <span class="files-count">1</span>`) {
 		t.Error("the COMMITS header should carry the commit count")
 	}
 	if strings.Contains(body, "progress") || strings.Contains(body, "review-box") {
 		t.Error("the Review box and progress bar should be gone")
+	}
+	// every section header carries its line counts for the live counter to
+	// sum; the binary section carries none
+	if !strings.Contains(body, `<h2 id="f1" class="head" data-add="1" data-del="0">`) {
+		t.Error("the pending section should carry its data-add/data-del")
+	}
+	binAt := strings.Index(body, `<h2 id="f2"`)
+	if binAt < 0 {
+		t.Fatal("the binary file should render as a section")
+	}
+	if tagEnd := strings.Index(body[binAt:], ">"); strings.Contains(body[binAt:binAt+tagEnd], "data-add") {
+		t.Error("the binary section should carry no data-add/data-del")
+	}
+}
+
+// TestHandlerCommitHoverStats checks every commit-list entry carries its own
+// diff's +/− totals as the hover payload, including the pseudo-refs, whose
+// counts come from the HEAD-vs-pseudo diffs.
+func TestHandlerCommitHoverStats(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	first := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	commitAll(t, repo, "extend a")
+	second := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	// an unstaged change removing one line
+	writeFile(t, repo, "a.txt", "one\n")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`data-commit="` + second + `" data-tip="+1 &minus;0"`,
+		`data-commit="` + first + `" data-tip="+1 &minus;0"`,
+		`data-commit="worktree" data-tip="+0 &minus;1"`,
+		`data-commit="index" data-tip="+0 &minus;0"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing hover payload %q", want)
+		}
 	}
 }
 

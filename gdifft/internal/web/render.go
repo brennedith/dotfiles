@@ -33,6 +33,8 @@ type sidebarItem struct {
 	Done      bool
 	Hash      string // short hash; the pseudo-refs carry none
 	Label     string
+	Add       int // the entry's own diff line sums, shown on hover
+	Del       int
 }
 
 // sidebar renders the commit list; clicking a commit diffs it against its
@@ -57,10 +59,16 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 	} {
 		files, _ := a.repo.ChangedFiles("HEAD", ps.value)
 		done := len(files) > 0
+		add, del := 0, 0
 		for _, f := range files {
+			if f.Added != nil {
+				add += *f.Added
+			}
+			if f.Deleted != nil {
+				del += *f.Deleted
+			}
 			if !snap[ps.value][f.Path] {
 				done = false
-				break
 			}
 		}
 		items = append(items, sidebarItem{
@@ -74,6 +82,8 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Cur:     rev2 == ps.value,
 			Done:    done,
 			Label:   ps.label,
+			Add:     add,
+			Del:     del,
 		})
 	}
 	for _, c := range a.repo.Commits() {
@@ -99,6 +109,8 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Done:    done,
 			Hash:    c.Hash[:7],
 			Label:   c.Subject,
+			Add:     c.Add,
+			Del:     c.Del,
 		})
 	}
 	return render("sidebar.html", items)
