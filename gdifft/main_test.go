@@ -153,8 +153,14 @@ func TestBuildTreeFlattenTree(t *testing.T) {
 	if !items[0].dir || items[0].name != "a/" {
 		t.Errorf("item 0 = %+v, want dir a/", items[0])
 	}
+	if items[0].prefix != "a/" {
+		t.Errorf("item 0 prefix = %q, want a/", items[0].prefix)
+	}
 	if !items[1].dir || items[1].name != "b/" {
 		t.Errorf("item 1 = %+v, want dir b/", items[1])
+	}
+	if items[1].prefix != "a/b/" {
+		t.Errorf("item 1 prefix = %q, want a/b/", items[1].prefix)
 	}
 	if items[2].dir || items[2].leaf.name != "c.txt" || items[2].depth != 2 {
 		t.Errorf("item 2 = %+v, want file c.txt at depth 2", items[2])
@@ -522,12 +528,16 @@ func TestHandlerSmoke(t *testing.T) {
 
 	full := gitIn(t, root, "rev-parse", "HEAD")
 	oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := commits, refsList, reviewed, defaultRev, defaultRev2
+	oldCap, oldExtra := commitCap, extraRefs
+	commitCap = 500
+	extraRefs = nil
 	commits = []commitInfo{{hash: full, parent: full, subject: "add a", label: full[:7] + " add a", files: []string{"a.txt"}}}
 	defaultRev, defaultRev2 = "HEAD", "worktree"
 	reviewed = map[string]map[string]bool{}
 	refsList = refs()
 	t.Cleanup(func() {
 		commits, refsList, reviewed, defaultRev, defaultRev2 = oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+		commitCap, extraRefs = oldCap, oldExtra
 	})
 
 	rec := httptest.NewRecorder()
@@ -652,11 +662,15 @@ func TestHandlerTopbarOptions(t *testing.T) {
 	writeFile(t, "a.txt", "one\ntwo\nthree\n")
 
 	oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := refsList, reviewed, defaultRev, defaultRev2
+	oldCap, oldExtra := commitCap, extraRefs
+	commitCap = 500
+	extraRefs = nil
 	defaultRev, defaultRev2 = "HEAD", "worktree"
 	reviewed = map[string]map[string]bool{}
 	refsList = refs()
 	t.Cleanup(func() {
 		refsList, reviewed, defaultRev, defaultRev2 = oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+		commitCap, extraRefs = oldCap, oldExtra
 	})
 
 	req := httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&syntax-highlight=off&context=7", nil)
@@ -826,13 +840,13 @@ func TestOwnerChips(t *testing.T) {
 	if !(dev < unowned && unowned < docs) {
 		t.Errorf("chips should order by files owned then name: %s", got)
 	}
-	if !strings.Contains(got, `<span class="stat-chip"><span class="co">@org/dev</span> &middot; 2 file(s) &middot; <span class="add">+5</span> <span class="del">&minus;3</span></span>`) {
+	if !strings.Contains(got, `<span class="stat-chip" data-owner="@org/dev"><span class="co">@org/dev</span> &middot; 2 file(s) &middot; <span class="add">+5</span> <span class="del">&minus;3</span></span>`) {
 		t.Errorf("dev chip wrong: %s", got)
 	}
-	if !strings.Contains(got, `<span class="stat-chip muted"><span class="co">unowned</span> &middot; 2 file(s) &middot; <span class="add">+1</span> <span class="del">&minus;0</span></span>`) {
+	if !strings.Contains(got, `<span class="stat-chip muted" data-owner="unowned"><span class="co">unowned</span> &middot; 2 file(s) &middot; <span class="add">+1</span> <span class="del">&minus;0</span></span>`) {
 		t.Errorf("unowned chip wrong: %s", got)
 	}
-	if !strings.Contains(got, `<span class="stat-chip"><span class="co">@org/docs</span> &middot; 1 file(s) &middot; <span class="add">+4</span> <span class="del">&minus;0</span></span>`) {
+	if !strings.Contains(got, `<span class="stat-chip" data-owner="@org/docs"><span class="co">@org/docs</span> &middot; 1 file(s) &middot; <span class="add">+4</span> <span class="del">&minus;0</span></span>`) {
 		t.Errorf("docs chip wrong: %s", got)
 	}
 }
@@ -882,6 +896,9 @@ func TestHandlerCodeOwnerChips(t *testing.T) {
 	writeFile(t, "extra.txt", "extra\n")
 
 	oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := commits, refsList, reviewed, defaultRev, defaultRev2
+	oldCap, oldExtra := commitCap, extraRefs
+	commitCap = 500
+	extraRefs = nil
 	full := gitIn(t, root, "rev-parse", "HEAD")
 	commits = []commitInfo{{hash: full, parent: full, subject: "add all", label: full[:7] + " add all", files: []string{"CODEOWNERS", "src/a.go", "docs/guide.md", "root.txt"}}}
 	defaultRev, defaultRev2 = "HEAD", "worktree"
@@ -889,6 +906,7 @@ func TestHandlerCodeOwnerChips(t *testing.T) {
 	refsList = refs()
 	t.Cleanup(func() {
 		commits, refsList, reviewed, defaultRev, defaultRev2 = oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+		commitCap, extraRefs = oldCap, oldExtra
 	})
 
 	rec := httptest.NewRecorder()
@@ -915,6 +933,9 @@ func TestHandlerNoCodeOwnerChips(t *testing.T) {
 	writeFile(t, "a.txt", "one\ntwo\n")
 
 	oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2 := commits, refsList, reviewed, defaultRev, defaultRev2
+	oldCap, oldExtra := commitCap, extraRefs
+	commitCap = 500
+	extraRefs = nil
 	full := gitIn(t, root, "rev-parse", "HEAD")
 	commits = []commitInfo{{hash: full, parent: full, subject: "add a", label: full[:7] + " add a", files: []string{"a.txt"}}}
 	defaultRev, defaultRev2 = "HEAD", "worktree"
@@ -922,6 +943,7 @@ func TestHandlerNoCodeOwnerChips(t *testing.T) {
 	refsList = refs()
 	t.Cleanup(func() {
 		commits, refsList, reviewed, defaultRev, defaultRev2 = oldCommits, oldRefs, oldReviewed, oldDefaultRev, oldDefaultRev2
+		commitCap, extraRefs = oldCap, oldExtra
 	})
 
 	rec := httptest.NewRecorder()
@@ -933,7 +955,164 @@ func TestHandlerNoCodeOwnerChips(t *testing.T) {
 	if strings.Contains(body, `class="co"`) || strings.Contains(body, "unowned") {
 		t.Error("no owner chips without a CODEOWNERS file")
 	}
+	for _, attr := range []string{"data-owner=", "data-owners=", "data-prefix=", "data-path="} {
+		if strings.Contains(body, attr) {
+			t.Errorf("markup should be unchanged without a CODEOWNERS file, found %s", attr)
+		}
+	}
 	if !strings.Contains(body, "changed file(s)") {
 		t.Error("the stats row should render as before")
+	}
+}
+
+func TestOwnerAttrs(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "CODEOWNERS", "* @org/a @org/b\nsrc/ @dev\n")
+	rules, found := codeOwnerRules()
+	if !found {
+		t.Fatal("CODEOWNERS file should be found")
+	}
+	if got := ownerAttrs(rules, found, "src/x.go"); got != ` data-path="src/x.go" data-owners="@dev"` {
+		t.Errorf("ownerAttrs = %q", got)
+	}
+	// a file on a line with several owners lists each chip that counts it
+	if got := ownerAttrs(rules, found, "other.txt"); got != ` data-path="other.txt" data-owners="@org/a @org/b"` {
+		t.Errorf("ownerAttrs = %q", got)
+	}
+	if got := ownerAttrs(nil, false, "src/x.go"); got != "" {
+		t.Errorf("ownerAttrs without a CODEOWNERS file = %q, want empty", got)
+	}
+}
+
+// TestHandlerCommitListRefreshed serves the page after loading the commit
+// list once, as main() does at startup, then commits something new and
+// serves it again: the new commit must appear without a restart.
+func TestHandlerCommitListRefreshed(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "a.txt", "one\n")
+	commitAll(t, "add a")
+	oldFull := gitIn(t, root, "rev-parse", "HEAD")
+
+	oldCommits, oldRefs, oldReviewed := commits, refsList, reviewed
+	oldDefaultRev, oldDefaultRev2, oldCap, oldExtra := defaultRev, defaultRev2, commitCap, extraRefs
+	commits, refsList, extraRefs = nil, nil, nil
+	commitCap = 500
+	loadCommits(500)
+	loadReview()
+	defaultRev, defaultRev2 = "HEAD", "worktree"
+	t.Cleanup(func() {
+		commits, refsList, reviewed = oldCommits, oldRefs, oldReviewed
+		defaultRev, defaultRev2, commitCap, extraRefs = oldDefaultRev, oldDefaultRev2, oldCap, oldExtra
+	})
+
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), oldFull[:7]) {
+		t.Error("the page should carry the commit loaded at startup")
+	}
+
+	// a commit made while the server runs
+	writeFile(t, "b.txt", "two\n")
+	commitAll(t, "add b")
+	newFull := gitIn(t, root, "rev-parse", "HEAD")
+
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	// the new commit sits at the top of the sidebar list, above the older one
+	newIdx := strings.Index(body, `data-commit="`+newFull+`"`)
+	oldIdx := strings.Index(body, `data-commit="`+oldFull+`"`)
+	if newIdx < 0 || oldIdx < 0 || newIdx >= oldIdx {
+		t.Errorf("the new commit should lead the sidebar list: new=%d old=%d", newIdx, oldIdx)
+	}
+	// and is selectable in both rev selects
+	if n := strings.Count(body, `<option value="`+newFull+`"`); n != 2 {
+		t.Errorf("the new commit should appear in both selects, got %d options", n)
+	}
+	if !strings.Contains(body, "add b") {
+		t.Error("the new commit's subject should render")
+	}
+
+	// the -commits cap still applies on reload
+	commitCap = 1
+	rec = httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-commit="`+newFull+`"`) {
+		t.Error("the capped reload should still carry the newest commit")
+	}
+	if strings.Contains(body, `data-commit="`+oldFull+`"`) {
+		t.Error("the capped reload should drop commits beyond the cap")
+	}
+}
+
+func TestHandlerOwnerFilterMarkup(t *testing.T) {
+	chdirRepo(t)
+	writeFile(t, "CODEOWNERS", "src/ @org/dev\ndocs/ @org/docs\n")
+	writeFile(t, "src/a.go", "package a\n")
+	writeFile(t, "src/sub/b.go", "package b\n")
+	writeFile(t, "docs/guide.md", "guide\n")
+	writeFile(t, "root.txt", "root\n")
+	commitAll(t, "add all")
+	writeFile(t, "src/a.go", "package a\n\nfunc F() {}\n")
+	writeFile(t, "src/sub/b.go", "package b\n\nfunc G() {}\n")
+	writeFile(t, "docs/guide.md", "guide\nmore\n")
+	writeFile(t, "extra.txt", "extra\n")
+
+	oldCommits, oldRefs, oldReviewed := commits, refsList, reviewed
+	oldDefaultRev, oldDefaultRev2, oldCap, oldExtra := defaultRev, defaultRev2, commitCap, extraRefs
+	commitCap = 500
+	extraRefs = nil
+	defaultRev, defaultRev2 = "HEAD", "worktree"
+	reviewed = map[string]map[string]bool{}
+	t.Cleanup(func() {
+		commits, refsList, reviewed = oldCommits, oldRefs, oldReviewed
+		defaultRev, defaultRev2, commitCap, extraRefs = oldDefaultRev, oldDefaultRev2, oldCap, oldExtra
+	})
+
+	rec := httptest.NewRecorder()
+	handler(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree&width=150", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	// each chip carries the owner its click filters by
+	for _, want := range []string{
+		`data-owner="@org/dev"`,
+		`data-owner="@org/docs"`,
+		`data-owner="unowned"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing chip attribute %s", want)
+		}
+	}
+	// every file carries its path and the chips that count it, once in the
+	// sidebar tree and once in the diff sections
+	for _, want := range []string{
+		`data-path="src/a.go" data-owners="@org/dev"`,
+		`data-path="src/sub/b.go" data-owners="@org/dev"`,
+		`data-path="docs/guide.md" data-owners="@org/docs"`,
+		`data-path="extra.txt" data-owners="unowned"`,
+	} {
+		if n := strings.Count(body, want); n != 2 {
+			t.Errorf("%s should appear once per container, got %d", want, n)
+		}
+	}
+	// directory labels carry their path prefix, so the filter can hide the
+	// ones left without visible files
+	for _, want := range []string{
+		`data-prefix="src/"`,
+		`data-prefix="src/sub/"`,
+		`data-prefix="docs/"`,
+	} {
+		if n := strings.Count(body, want); n != 2 {
+			t.Errorf("%s should appear once per container, got %d", want, n)
+		}
 	}
 }

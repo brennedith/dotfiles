@@ -80,6 +80,12 @@ var (
 	reviewed   map[string]map[string]bool // content key -> set of reviewed paths
 
 	keyMu sync.Mutex // guards commits[i].key / keyDone
+
+	// commitsMu guards commits, refsList and emptyTree, which the page
+	// handler reloads on every request; hold it across any read of them.
+	commitsMu sync.Mutex
+	commitCap int        // -commits cap reapplied on every commit-list reload
+	extraRefs []refEntry // CLI-passed refs kept in the selects across reloads
 )
 
 type refEntry struct{ value, label string }
@@ -350,39 +356,77 @@ func contentKey(rev string) string {
 }
 
 // loadCommits reads up to maxCommits commits (-1 = all) with their parents
-// and files, newest first. The
-// first commit's parent is the empty tree: without it, diffing the branch's
-// opening commit would fail instead of showing every file added.
+// and files, newest first, replacing the loaded list. The first commit's
+// parent is the empty tree: without it, diffing the branch's opening commit
+// would fail instead of showing every file added.
 func loadCommits(maxCommits int) {
+	commitsMu.Lock()
+	defer commitsMu.Unlock()
+	loadCommitsLocked(maxCommits)
+}
+
+// loadCommitsLocked parses a fresh git log into commits and rebuilds
+// refsList. Content keys carry over by hash, so a reload does not recompute
+// patch-ids for commits it has already seen.
+func loadCommitsLocked(maxCommits int) {
 	emptyTree = strings.TrimSpace(string(mustGit("hash-object", "-t", "tree", "/dev/null")))
-	if maxCommits == 0 {
-		return
+	keys := map[string]string{}
+	for i := range commits {
+		if commits[i].keyDone {
+			keys[commits[i].hash] = commits[i].key
+		}
 	}
-	args := []string{"log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only"}
+	commits = nil
 	if maxCommits > 0 {
-		args = append(args, "-"+strconv.Itoa(maxCommits))
-	}
-	out := mustGit(args...)
-	var cur *commitInfo
-	for _, line := range strings.Split(string(out), "\n") {
-		if strings.HasPrefix(line, "commit\x1f") {
-			parts := strings.Split(line, "\x1f")
-			// a merge shows only its first parent; that keeps "one by one" linear
-			parent := emptyTree
-			if parts[2] != "" {
-				parent = strings.Split(parts[2], " ")[0]
+		args := []string{"log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--name-only",
+			"-" + strconv.Itoa(maxCommits)}
+		out := mustGit(args...)
+		var cur *commitInfo
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(line, "commit\x1f") {
+				parts := strings.Split(line, "\x1f")
+				// a merge shows only its first parent; that keeps "one by one" linear
+				parent := emptyTree
+				if parts[2] != "" {
+					parent = strings.Split(parts[2], " ")[0]
+				}
+				commits = append(commits, commitInfo{
+					hash: parts[1], parent: parent,
+					subject: parts[3],
+					label:   parts[1][:7] + " " + parts[3],
+				})
+				cur = &commits[len(commits)-1]
+			} else if line != "" && cur != nil {
+				cur.files = append(cur.files, line)
 			}
-			commits = append(commits, commitInfo{
-				hash: parts[1], parent: parent,
-				subject: parts[3],
-				label:   parts[1][:7] + " " + parts[3],
-			})
-			cur = &commits[len(commits)-1]
-		} else if line != "" && cur != nil {
-			cur.files = append(cur.files, line)
+		}
+	}
+	for i := range commits {
+		if k, ok := keys[commits[i].hash]; ok {
+			commits[i].key, commits[i].keyDone = k, true
 		}
 	}
 	ensureAllKeys()
+	refsList = buildRefs()
+}
+
+// buildRefs lists the dropdown entries: the pseudo-refs, the commits, then
+// any CLI-passed refs the commit window does not cover.
+func buildRefs() []refEntry {
+	entries := refs()
+	for _, e := range extraRefs {
+		found := false
+		for _, r := range entries {
+			if r.value == e.value {
+				found = true
+				break
+			}
+		}
+		if !found {
+			entries = append(entries, e)
+		}
+	}
+	return entries
 }
 
 // loadReview reads the reviewed state, which lives in the git dir: it survives
@@ -882,25 +926,28 @@ func codeOwnersFor(rules []ownerRule, path string) []string {
 	return nil
 }
 
-// ownerChips renders the stats-row chips for the served repository's
-// CODEOWNERS file, read from the worktree on every call so dropping the
-// file in needs no restart; "" when the repository has none. Each chip
-// carries one owner, the number of changed files it owns and their summed
-// line counts; a line naming several owners counts the file under each.
-// Files no pattern claims gather under "unowned". Order: files owned
-// descending, ties alphabetically.
-func ownerChips(files []fileInfo) string {
-	var rules []ownerRule
-	found := false
+// codeOwnerRules loads and parses the repository's CODEOWNERS file, read
+// from the worktree on every call so dropping the file in needs no restart;
+// found is false when the repository has none.
+func codeOwnerRules() ([]ownerRule, bool) {
 	for _, cand := range codeOwnerCandidates {
 		data, err := os.ReadFile(filepath.Join(root, cand))
 		if err != nil {
 			continue
 		}
-		rules = parseCodeOwners(string(data))
-		found = true
-		break
+		return parseCodeOwners(string(data)), true
 	}
+	return nil, false
+}
+
+// ownerChips renders the stats-row chips for the served repository's
+// CODEOWNERS file; "" when the repository has none. Each chip carries one
+// owner, the number of changed files it owns and their summed line counts; a
+// line naming several owners counts the file under each. Files no pattern
+// claims gather under "unowned". Order: files owned descending, ties
+// alphabetically.
+func ownerChips(files []fileInfo) string {
+	rules, found := codeOwnerRules()
 	if !found {
 		return ""
 	}
@@ -943,10 +990,33 @@ func ownerChips(files []fileInfo) string {
 		if name == unownedOwner {
 			cls += " muted"
 		}
-		fmt.Fprintf(&b, `<span class="%s"><span class="co">%s</span> &middot; %d file(s) &middot; <span class="add">+%d</span> <span class="del">&minus;%d</span></span>`,
-			cls, pyEscape(name), t.files, t.add, t.del)
+		fmt.Fprintf(&b, `<span class="%s" data-owner="%s"><span class="co">%s</span> &middot; %d file(s) &middot; <span class="add">+%d</span> <span class="del">&minus;%d</span></span>`,
+			cls, pyEscape(name), pyEscape(name), t.files, t.add, t.del)
 	}
 	return b.String()
+}
+
+// ownerAttrs renders the data-path and data-owners attributes a file element
+// carries so the page can filter it to one chip's files; "" when the
+// repository has no CODEOWNERS file.
+func ownerAttrs(rules []ownerRule, found bool, path string) string {
+	if !found {
+		return ""
+	}
+	owners := codeOwnersFor(rules, path)
+	if len(owners) == 0 {
+		owners = []string{unownedOwner}
+	}
+	return ` data-path="` + pyEscape(path) + `" data-owners="` + pyEscape(strings.Join(owners, " ")) + `"`
+}
+
+// dirPrefixAttr renders the data-prefix attribute a directory label carries
+// so the page can hide it when no visible file sits under it.
+func dirPrefixAttr(prefix string, found bool) string {
+	if !found {
+		return ""
+	}
+	return ` data-prefix="` + pyEscape(prefix) + `"`
 }
 
 // sectionHead renders the sticky header bar for one file section.
@@ -1041,14 +1111,15 @@ func renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight
 		return fmt.Sprintf(`<div class="error-card">%s</div>`, pyEscape(err.Error()))
 	}
 	defer os.RemoveAll(tmpdir)
+	rules, found := codeOwnerRules()
 	var items []treeItem
 	flattenTree(buildTree(files), 0, &items)
 	// reviewed sections never render their diff — headers only
 	eager := eagerSections
 	for _, item := range items {
 		if item.dir {
-			out = append(out, fmt.Sprintf(`<div class="dir" style="padding-left:%dpx">%s/</div>`,
-				12+item.depth*12, pyEscape(strings.TrimSuffix(item.name, "/"))))
+			out = append(out, fmt.Sprintf(`<div class="dir"%s style="padding-left:%dpx">%s/</div>`,
+				dirPrefixAttr(item.prefix, found), 12+item.depth*12, pyEscape(strings.TrimSuffix(item.name, "/"))))
 			continue
 		}
 		l := item.leaf
@@ -1057,22 +1128,23 @@ func renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight
 		head := sectionHead(l.i, f, isDone, rev, rev2, back)
 		dataDiff := fmt.Sprintf("/diff?rev=%s&rev2=%s&path=%s&theme=%s&width=%d&syntax-highlight=%s&context=%d",
 			urlQuote(rev, false), urlQuote(rev2, false), urlQuote(f.path, false), urlQuote(themeName, false), width, urlQuote(syntaxHighlight, false), context)
+		attrs := ownerAttrs(rules, found, f.path)
 		if isDone {
 			// reviewed sections never render their diff — headers only; the
 			// URL is kept so un-reviewing can fetch it
-			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s</div>`,
-				pyEscape(dataDiff), head))
+			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s"%s>%s</div>`,
+				pyEscape(dataDiff), attrs, head))
 			continue
 		}
 		if eager > 0 {
 			eager--
-			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s%s</div>`,
-				pyEscape(dataDiff), head, renderWrap(rev, rev2, f.path, l.i, blobs, th, width, context, syntaxHighlight, tmpdir)))
+			out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s"%s>%s%s</div>`,
+				pyEscape(dataDiff), attrs, head, renderWrap(rev, rev2, f.path, l.i, blobs, th, width, context, syntaxHighlight, tmpdir)))
 			continue
 		}
-		out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s">%s`+
+		out = append(out, fmt.Sprintf(`<div class="file-sec" data-diff="%s"%s>%s`+
 			`<div class="wrap pending"><div class="wrap-inner"><div class="pending-line">Loading diff&hellip;</div></div></div></div>`,
-			pyEscape(dataDiff), head))
+			pyEscape(dataDiff), attrs, head))
 	}
 	dt := time.Since(t0).Seconds()
 	add, dele := 0, 0
@@ -1132,8 +1204,9 @@ type leafInfo struct {
 }
 
 type treeNode struct {
-	dirs  map[string]*treeNode
-	files map[string]*leafInfo
+	prefix string
+	dirs   map[string]*treeNode
+	files  map[string]*leafInfo
 }
 
 // buildTree groups the changed files into a directory tree, sorted like the
@@ -1142,13 +1215,15 @@ func buildTree(files []fileInfo) *treeNode {
 	rootNode := &treeNode{dirs: map[string]*treeNode{}, files: map[string]*leafInfo{}}
 	for i, f := range files {
 		node := rootNode
+		prefix := ""
 		parts := strings.Split(f.path, "/")
 		for _, part := range parts[:len(parts)-1] {
 			key := part + "/"
 			if node.dirs[key] == nil {
-				node.dirs[key] = &treeNode{dirs: map[string]*treeNode{}, files: map[string]*leafInfo{}}
+				node.dirs[key] = &treeNode{prefix: prefix + key, dirs: map[string]*treeNode{}, files: map[string]*leafInfo{}}
 			}
 			node = node.dirs[key]
+			prefix += key
 		}
 		node.files[parts[len(parts)-1]] = &leafInfo{
 			name: parts[len(parts)-1], i: i, path: f.path, status: f.status,
@@ -1160,10 +1235,11 @@ func buildTree(files []fileInfo) *treeNode {
 
 // treeItem is one entry in the tree order: either a directory label or a file.
 type treeItem struct {
-	depth int
-	dir   bool
-	name  string
-	leaf  *leafInfo
+	depth  int
+	dir    bool
+	name   string
+	prefix string
+	leaf   *leafInfo
 }
 
 func flattenTree(n *treeNode, depth int, items *[]treeItem) {
@@ -1173,7 +1249,7 @@ func flattenTree(n *treeNode, depth int, items *[]treeItem) {
 	}
 	lowerSort(dirNames)
 	for _, name := range dirNames {
-		*items = append(*items, treeItem{depth: depth, dir: true, name: name})
+		*items = append(*items, treeItem{depth: depth, dir: true, name: name, prefix: n.dirs[name].prefix})
 		flattenTree(n.dirs[name], depth+1, items)
 	}
 	fileNames := make([]string, 0, len(n.files))
@@ -1190,7 +1266,8 @@ func flattenTree(n *treeNode, depth int, items *[]treeItem) {
 // anchors and carry an A/M/D badge.
 func fileTree(files []fileInfo, rev2 string) string {
 	done := reviewedCopy(rev2)
-	return buildTree(files).render(0, done)
+	rules, found := codeOwnerRules()
+	return buildTree(files).render(0, done, rules, found)
 }
 
 func lowerSort(names []string) {
@@ -1199,7 +1276,7 @@ func lowerSort(names []string) {
 	})
 }
 
-func (n *treeNode) render(depth int, done map[string]bool) string {
+func (n *treeNode) render(depth int, done map[string]bool, rules []ownerRule, found bool) string {
 	var out []string
 	pad := fmt.Sprintf("padding-left:%dpx", 12+depth*12)
 
@@ -1209,9 +1286,9 @@ func (n *treeNode) render(depth int, done map[string]bool) string {
 	}
 	lowerSort(dirNames)
 	for _, name := range dirNames {
-		out = append(out, fmt.Sprintf(`<span class="dir" style="%s">%s/</span>`,
-			pad, pyEscape(name[:len(name)-1])))
-		out = append(out, n.dirs[name].render(depth+1, done))
+		out = append(out, fmt.Sprintf(`<span class="dir"%s style="%s">%s/</span>`,
+			dirPrefixAttr(n.dirs[name].prefix, found), pad, pyEscape(name[:len(name)-1])))
+		out = append(out, n.dirs[name].render(depth+1, done, rules, found))
 	}
 
 	fileNames := make([]string, 0, len(n.files))
@@ -1240,8 +1317,8 @@ func (n *treeNode) render(depth int, done map[string]bool) string {
 			}
 			count = fmt.Sprintf(`<span class="fcount"><span class="add">+%d</span> <span class="del">&minus;%d</span></span>`, a, d)
 		}
-		out = append(out, fmt.Sprintf(`<a href="#f%d"%s style="%s" data-tip="%s"><span class="fname">%s</span>%s%s</a>`,
-			l.i, cls, pad, pyEscape(name), pyEscape(name), count, badge))
+		out = append(out, fmt.Sprintf(`<a href="#f%d"%s%s style="%s" data-tip="%s"><span class="fname">%s</span>%s%s</a>`,
+			l.i, cls, ownerAttrs(rules, found, l.path), pad, pyEscape(name), pyEscape(name), count, badge))
 	}
 	return strings.Join(out, "")
 }
@@ -1524,6 +1601,8 @@ const page = `<!doctype html>
   .stat-chip .co { color: var(--accent); }
   .stat-chip .add { color: var(--add); }
   .stat-chip .del { color: var(--del); }
+  .stat-chip[data-owner] { cursor: pointer; }
+  .stat-chip.active { border-color: var(--accent); background: var(--accent-dim); }
 
   .file-sec {
     margin: 22px 0 10px; border: 1px solid var(--border); border-radius: var(--radius);
@@ -1759,6 +1838,52 @@ const page = `<!doctype html>
   });
 
   updateProgress();
+
+  // scrollIntoView would also move the page; the list alone scrolls, by the
+  // minimum that brings the current entry fully into view
+  var curEntry = document.querySelector(".commits a.commit.cur");
+  if (curEntry) {
+    var list = curEntry.parentElement;
+    var lr = list.getBoundingClientRect();
+    var cr = curEntry.getBoundingClientRect();
+    if (cr.top < lr.top) { list.scrollTop += cr.top - lr.top; }
+    else if (cr.bottom > lr.bottom) { list.scrollTop += cr.bottom - lr.bottom; }
+  }
+
+  var chips = document.querySelectorAll(".stat-chip[data-owner]");
+  if (chips.length) {
+    var fileEls = document.querySelectorAll("[data-owners]");
+    var dirEls = document.querySelectorAll(".dir[data-prefix]");
+    var activeOwner = null;
+    function applyOwnerFilter() {
+      chips.forEach(function (c) {
+        c.classList.toggle("active", c.getAttribute("data-owner") === activeOwner);
+      });
+      fileEls.forEach(function (el) {
+        var show = !activeOwner ||
+          (" " + el.getAttribute("data-owners") + " ").indexOf(" " + activeOwner + " ") >= 0;
+        el.style.display = show ? "" : "none";
+      });
+      dirEls.forEach(function (el) {
+        var prefix = el.getAttribute("data-prefix");
+        var show = !activeOwner;
+        if (activeOwner) {
+          fileEls.forEach(function (f) {
+            if (f.style.display !== "none" &&
+                f.getAttribute("data-path").indexOf(prefix) === 0) { show = true; }
+          });
+        }
+        el.style.display = show ? "" : "none";
+      });
+    }
+    chips.forEach(function (c) {
+      c.addEventListener("click", function () {
+        var owner = c.getAttribute("data-owner");
+        activeOwner = activeOwner === owner ? null : owner;
+        applyOwnerFilter();
+      });
+    });
+  }
 })();
 </script>
 </body>`
@@ -1804,6 +1929,8 @@ func handler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.URL.Path == "/toggle" {
+		commitsMu.Lock()
+		defer commitsMu.Unlock()
 		rev2, path := param("rev2", ""), param("path", "")
 		if rev2 != "" && path != "" {
 			toggleReview(rev2, path)
@@ -1863,6 +1990,12 @@ func handler(w http.ResponseWriter, r *http.Request) {
 		width = widthDef
 	}
 	width = max(widthMin, min(widthMax, width))
+
+	// the commit list follows the repo: commits made while the server runs
+	// appear on the next page load
+	commitsMu.Lock()
+	loadCommitsLocked(commitCap)
+	defer commitsMu.Unlock()
 
 	title := pyEscape("difftastic — " + refLabel(rev) + " vs " + refLabel(rev2))
 	files, ferr := changedFiles(rev, rev2)
@@ -1993,9 +2126,9 @@ func main() {
 	}
 	defaultRev, defaultRev2 = rev, rev2
 
+	commitCap = maxCommits
 	loadCommits(maxCommits)
 	loadReview()
-	refsList = refs()
 	// keep a CLI-passed ref visible in the selects even when it is outside
 	// the commit window or cannot be resolved
 	for _, s := range []string{rev, rev2} {
@@ -2010,7 +2143,7 @@ func main() {
 			}
 		}
 		if !found {
-			refsList = append(refsList, refEntry{s, shortRef(s)})
+			extraRefs = append(extraRefs, refEntry{s, shortRef(s)})
 		}
 	}
 
