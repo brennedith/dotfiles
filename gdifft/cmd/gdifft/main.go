@@ -3,10 +3,14 @@
 // request re-renders the diff server-side. See internal/web for the page
 // and internal/git for the plumbing behind it.
 //
+// Each run listens on a free port picked by the OS, so any number of
+// instances run side by side; -ip and -port bind a chosen address instead,
+// and a taken or malformed one is an error, never a silent fallback.
+//
 // usage:
 //
 //	gdifft                  # serve the repo in the current directory
-//	gdifft [-dir DIR] [-commits N] [REV [REV2]]
+//	gdifft [-dir DIR] [-commits N] [-ip IP] [-port PORT] [REV [REV2]]
 package main
 
 import (
@@ -26,9 +30,7 @@ import (
 	"gdifft/internal/web"
 )
 
-const usage = "gdifft [-dir DIR] [-commits N] [REV [REV2]]"
-
-const port = 8765
+const usage = "gdifft [-dir DIR] [-commits N] [-ip IP] [-port PORT] [REV [REV2]]"
 
 // errHelp marks a requested help screen.
 var errHelp = errors.New("help requested")
@@ -37,11 +39,14 @@ var errHelp = errors.New("help requested")
 type Options struct {
 	Dir        string
 	MaxCommits int
+	IP         string
+	Port       int
 	Positional []string
 }
 
 // parseFlags splits the CLI args into the -dir flag, the -commits cap (-1 =
-// all commits) and the positional REV [REV2] args.
+// all commits), the -ip and -port listen address and the positional REV
+// [REV2] args.
 func parseFlags(args []string) (Options, error) {
 	fs := flag.NewFlagSet("gdifft", flag.ContinueOnError)
 	// flag's own error output would duplicate what main prints
@@ -49,6 +54,8 @@ func parseFlags(args []string) (Options, error) {
 	fs.Usage = func() {}
 	dir := fs.String("dir", ".", "")
 	commits := fs.String("commits", "500", "")
+	ip := fs.String("ip", "127.0.0.1", "")
+	port := fs.Int("port", 0, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return Options{}, errHelp
@@ -63,7 +70,7 @@ func parseFlags(args []string) (Options, error) {
 	if len(positional) > 2 {
 		return Options{}, errors.New("too many arguments")
 	}
-	return Options{Dir: *dir, MaxCommits: maxCommits, Positional: positional}, nil
+	return Options{Dir: *dir, MaxCommits: maxCommits, IP: *ip, Port: *port, Positional: positional}, nil
 }
 
 // parseCommits validates a -commits value: -1 means total history, anything
@@ -123,15 +130,12 @@ func main() {
 	}
 	app := web.New(repo, review.Open(gitDir), rev, rev2, opts.MaxCommits)
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	ln, err := net.Listen("tcp", net.JoinHostPort(opts.IP, strconv.Itoa(opts.Port)))
 	if err != nil {
-		ln, err = net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
-	url := fmt.Sprintf("http://127.0.0.1:%d/", ln.Addr().(*net.TCPAddr).Port)
+	url := "http://" + ln.Addr().String() + "/"
 	fmt.Printf("difftastic serving %s in %s (Ctrl-C to stop)\n", url, repo.Dir)
 
 	opener := "xdg-open"

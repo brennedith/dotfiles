@@ -15,6 +15,9 @@ func TestParseFlags(t *testing.T) {
 		if opts.Dir != "." || opts.MaxCommits != 500 || len(opts.Positional) != 0 {
 			t.Errorf("got dir=%q n=%d pos=%v", opts.Dir, opts.MaxCommits, opts.Positional)
 		}
+		if opts.IP != "127.0.0.1" || opts.Port != 0 {
+			t.Errorf("got ip=%q port=%d, want ip 127.0.0.1 and port 0 (a free port)", opts.IP, opts.Port)
+		}
 	})
 	t.Run("dir", func(t *testing.T) {
 		for _, args := range [][]string{
@@ -74,6 +77,63 @@ func TestParseFlags(t *testing.T) {
 		_, err = parseFlags([]string{"-commits", "-2"})
 		if err == nil || !strings.Contains(err.Error(), "use -1 for total history") {
 			t.Errorf("err = %v, want the -1 hint", err)
+		}
+	})
+	t.Run("ip alone", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-ip", "0.0.0.0"},
+			{"-ip=0.0.0.0"},
+			{"--ip", "0.0.0.0"},
+		} {
+			opts, err := parseFlags(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.IP != "0.0.0.0" {
+				t.Errorf("args %v: ip = %q, want 0.0.0.0", args, opts.IP)
+			}
+			if opts.Port != 0 {
+				t.Errorf("args %v: port = %d, want the free-port default", args, opts.Port)
+			}
+		}
+	})
+	t.Run("port alone", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-port", "8765"},
+			{"-port=8765"},
+			{"--port", "8765"},
+		} {
+			opts, err := parseFlags(args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.Port != 8765 {
+				t.Errorf("args %v: port = %d, want 8765", args, opts.Port)
+			}
+			if opts.IP != "127.0.0.1" {
+				t.Errorf("args %v: ip = %q, want the loopback default", args, opts.IP)
+			}
+		}
+	})
+	t.Run("ip and port", func(t *testing.T) {
+		opts, err := parseFlags([]string{"-ip", "localhost", "-port", "9000"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.IP != "localhost" || opts.Port != 9000 {
+			t.Errorf("got ip=%q port=%d, want localhost on 9000", opts.IP, opts.Port)
+		}
+	})
+	t.Run("listen malformed", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"-port", "abc"},
+			{"-port", ""},
+			{"-port"},
+			{"-ip"},
+		} {
+			if _, err := parseFlags(args); err == nil {
+				t.Errorf("args %v: want an error", args)
+			}
 		}
 	})
 	t.Run("positional", func(t *testing.T) {

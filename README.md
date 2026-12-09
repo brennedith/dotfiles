@@ -5,7 +5,12 @@ Serve difftastic's terminal output for git changes over a local HTTP server.
 ## Usage
 
     gdifft                  # serve the repo in the current directory
-    gdifft [-dir DIR] [-commits N] [REV [REV2]]
+    gdifft [-dir DIR] [-commits N] [-ip IP] [-port PORT] [REV [REV2]]
+
+Every run listens on a free port chosen by the OS, so any number of instances
+run side by side. `-ip IP` and `-port PORT` bind a chosen address instead;
+each is optional, and a taken or malformed address exits with an error rather
+than falling back to another port.
 
 REV defaults to HEAD; REV2 defaults to the worktree (unstaged). Pass two
 sides to diff them, e.g. `gdifft HEAD HEAD~1`. In the browser, both selects
