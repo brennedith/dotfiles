@@ -199,6 +199,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	syntaxOpts := []Ref{{"on", "on"}, {"off", "off"}}
 	data := pageData{
 		Title:      title,
+		RepoDir:    a.repo.Dir,
 		Theme:      themeName,
 		RevOpts:    template.HTML(options(a.refs, rev)),
 		Rev2Opts:   template.HTML(options(a.refs, rev2)),

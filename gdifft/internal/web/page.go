@@ -7,6 +7,7 @@ import "html/template"
 // this package's own templates built may be wrapped in them.
 type pageData struct {
 	Title      string
+	RepoDir    string
 	Theme      string
 	RevOpts    template.HTML
 	Rev2Opts   template.HTML

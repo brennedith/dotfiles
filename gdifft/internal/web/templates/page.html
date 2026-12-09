@@ -153,6 +153,7 @@
 
   .main { min-width: 0; padding: 0 22px 48px; }
   .main h1 { font: 700 21px/1.25 var(--sans); letter-spacing: -.02em; margin: 22px 0 12px; }
+  .repo-dir { margin: 22px 0 0; color: var(--muted); font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
 
   .stats { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 6px; }
   .stat-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 999px; padding: 4px 13px; font-size: 12px; font-weight: 600; color: var(--fg); }
@@ -253,6 +254,7 @@
     </div>
   </nav>
   <main class="main">
+    <p class="repo-dir">{{.RepoDir}}</p>
     <h1>{{.Title}}</h1>
     {{.Msgs}}
     {{.Body}}

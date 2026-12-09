@@ -348,6 +348,38 @@ func TestHandlerSmoke(t *testing.T) {
 	}
 }
 
+// TestHandlerRepoToplevel serves the page with two different side pairs and
+// checks each render shows the repo toplevel, resolved at startup, on one
+// line directly above the heading.
+func TestHandlerRepoToplevel(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	for _, qs := range []string{"?rev=HEAD&rev2=worktree", "?rev=HEAD&rev2=index"} {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/"+qs, nil))
+		if rec.Code != 200 {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		body := rec.Body.String()
+		want := `<p class="repo-dir">` + repo.Dir + `</p>`
+		at := strings.Index(body, want)
+		if at < 0 {
+			t.Errorf("%s: page should show the toplevel %q: %s", qs, repo.Dir, body)
+			continue
+		}
+		if h1 := strings.Index(body, "<h1>"); h1 < at {
+			t.Errorf("%s: the toplevel line should sit above the heading", qs)
+		}
+	}
+}
+
 func TestHandlerTopbarOptions(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\ntwo\n")
