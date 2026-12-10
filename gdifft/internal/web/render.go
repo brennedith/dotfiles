@@ -21,6 +21,30 @@ import (
 // applies only HTML escaping in URL position.
 func urlQ(s string) template.URL { return template.URL(url.QueryEscape(s)) }
 
+// pickerData is one From/To picker as the template sees it: the current
+// value the hidden input carries, the label the text input shows, and the
+// rendered entry list.
+type pickerData struct {
+	Value   string
+	Label   string
+	Entries template.HTML
+}
+
+func pickerEntries(entries []Ref) template.HTML {
+	return template.HTML(render("picker-entries.html", entries))
+}
+
+// refDisplay is the label for a picker's current value: the matching entry's
+// label, or refLabel's shortening for a value no entry carries.
+func refDisplay(refs []Ref, value string) string {
+	for _, e := range refs {
+		if e.Value == value {
+			return e.Label
+		}
+	}
+	return refLabel(value)
+}
+
 // sidebarItem is one sidebar entry as the template sees it.
 type sidebarItem struct {
 	Rev, Rev2 template.URL
@@ -40,10 +64,11 @@ type sidebarItem struct {
 
 // sidebar renders the commit list; clicking a commit diffs it against its
 // parent. Every commit the current diff covers wears the current highlight;
-// a commit greys out once every file in its own diff is reviewed. The
-// unstaged and staged pseudo-refs sit at the top, matching the select order;
-// their done state is computed against the canonical view (HEAD vs the
-// pseudo-ref).
+// a commit greys out once every file in its own diff is reviewed. Commits a
+// branch comparison covers that the loaded log does not hold lead the list,
+// highlighted; the unstaged and staged pseudo-refs follow, matching the
+// picker order, with their done state computed against the canonical view
+// (HEAD vs the pseudo-ref).
 func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
 	covered := map[string]bool{}
@@ -57,7 +82,38 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 	if h, ok := a.repo.CommitHashFor(rev2); ok {
 		reviewHash = h
 	}
+	item := func(c git.Commit, cur bool) sidebarItem {
+		done := len(c.Files) > 0
+		if done {
+			key := a.repo.ContentKeyOf(c.Hash)
+			for _, p := range c.Files {
+				if !snap[key][p] {
+					done = false
+					break
+				}
+			}
+		}
+		return sidebarItem{
+			Rev:     urlQ(c.Parent),
+			Rev2:    urlQ(c.Hash),
+			Width:   width,
+			Theme:   urlQ(themeName),
+			Syntax:  urlQ(syntaxHighlight),
+			Display: urlQ(display),
+			Context: context,
+			Commit:  c.Hash,
+			Cur:     cur,
+			Done:    done,
+			Hash:    c.Hash[:7],
+			Label:   c.Subject,
+			Add:     c.Add,
+			Del:     c.Del,
+		}
+	}
 	var items []sidebarItem
+	for _, c := range a.repo.DeltaCommits(rev, rev2) {
+		items = append(items, item(c, true))
+	}
 	for _, ps := range []struct {
 		value, label string
 	}{
@@ -95,32 +151,7 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 		})
 	}
 	for _, c := range a.repo.Commits() {
-		done := len(c.Files) > 0
-		if done {
-			key := a.repo.ContentKeyOf(c.Hash)
-			for _, p := range c.Files {
-				if !snap[key][p] {
-					done = false
-					break
-				}
-			}
-		}
-		items = append(items, sidebarItem{
-			Rev:     urlQ(c.Parent),
-			Rev2:    urlQ(c.Hash),
-			Width:   width,
-			Theme:   urlQ(themeName),
-			Syntax:  urlQ(syntaxHighlight),
-			Display: urlQ(display),
-			Context: context,
-			Commit:  c.Hash,
-			Cur:     covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash),
-			Done:    done,
-			Hash:    c.Hash[:7],
-			Label:   c.Subject,
-			Add:     c.Add,
-			Del:     c.Del,
-		})
+		items = append(items, item(c, covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash)))
 	}
 	return render("sidebar.html", items)
 }

@@ -71,6 +71,17 @@ func TestResolveRef(t *testing.T) {
 			t.Errorf("resolveRef(%q) = %q, want %q", in, got, want)
 		}
 	}
+
+	// a branch name passes through as its name, so the page shows it as typed
+	gitIn(t, repo.Dir, "branch", "topic")
+	if got := repo.ResolveRef("topic"); got != "topic" {
+		t.Errorf("resolveRef(topic) = %q, want topic", got)
+	}
+	// a tag still expands to its commit
+	gitIn(t, repo.Dir, "tag", "v1")
+	if got := repo.ResolveRef("v1"); got != full {
+		t.Errorf("resolveRef(v1) = %q, want %q", got, full)
+	}
 }
 
 func TestValidatePositional(t *testing.T) {
@@ -324,5 +335,80 @@ func TestLoadCommitsLineStats(t *testing.T) {
 	// the file list still carries every changed path, binary included
 	if len(extend.Files) != 2 {
 		t.Errorf("extend commit files = %v, want two entries", extend.Files)
+	}
+}
+
+// TestBranches lists the local branch names and nothing else: no remote
+// refs, no tags, no HEAD.
+func TestBranches(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "base")
+	gitIn(t, repo.Dir, "branch", "topic")
+	cur := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "tag", "v1")
+
+	got := repo.Branches()
+	if len(got) != 2 {
+		t.Fatalf("got %v, want the two branches", got)
+	}
+	found := map[string]bool{}
+	for _, b := range got {
+		found[b] = true
+	}
+	if !found[cur] || !found["topic"] {
+		t.Errorf("got %v, want %s and topic", got, cur)
+	}
+}
+
+// TestDeltaCommits checks the commits a pair covers that the loaded log does
+// not hold: newest first with their own line sums and files, nil when every
+// covered commit is loaded or the pair covers nothing.
+func TestDeltaCommits(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "base")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	mainBranch := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "checkout", "-q", "-b", "feature")
+	writeFile(t, repo, "b.txt", "two\n")
+	commitAll(t, repo, "feat one")
+	feat1 := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "c.txt", "three\n")
+	commitAll(t, repo, "feat two")
+	feat2 := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+
+	got := repo.DeltaCommits(mainBranch, "feature")
+	if len(got) != 2 {
+		t.Fatalf("got %d delta commits, want 2", len(got))
+	}
+	if got[0].Hash != feat2 || got[1].Hash != feat1 {
+		t.Errorf("delta order = %s, %s; want newest first", got[0].Hash[:7], got[1].Hash[:7])
+	}
+	newest := got[0]
+	if newest.Subject != "feat two" || newest.Parent != feat1 || newest.Add != 1 || newest.Del != 0 {
+		t.Errorf("newest delta = %+v", newest)
+	}
+	if len(newest.Files) != 1 || newest.Files[0] != "c.txt" {
+		t.Errorf("newest delta files = %v, want [c.txt]", newest.Files)
+	}
+	if got[1].Subject != "feat one" || got[1].Add != 1 || len(got[1].Files) != 1 || got[1].Files[0] != "b.txt" {
+		t.Errorf("older delta = %+v", got[1])
+	}
+
+	// once the log holds both commits, the pair's delta is empty
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	if got := repo.DeltaCommits(mainBranch, "feature"); got != nil {
+		t.Errorf("delta over loaded commits = %v, want nil", got)
+	}
+	// a pseudo-ref side or the same commit on both sides covers nothing
+	for _, pair := range [][2]string{{"HEAD", "worktree"}, {"feature", "feature"}} {
+		if got := repo.DeltaCommits(pair[0], pair[1]); got != nil {
+			t.Errorf("DeltaCommits(%s, %s) = %v, want nil", pair[0], pair[1], got)
+		}
 	}
 }

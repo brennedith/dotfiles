@@ -9,8 +9,8 @@ type pageData struct {
 	Title       string
 	RepoDir     string
 	Theme       string
-	RevOpts     template.HTML
-	Rev2Opts    template.HTML
+	From        pickerData
+	To          pickerData
 	ThemeOpts   template.HTML
 	SyntaxOpts  template.HTML
 	DisplayOpts template.HTML

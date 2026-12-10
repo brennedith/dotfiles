@@ -32,7 +32,7 @@ const (
 // out because the page renders difftastic's ANSI output.
 var displayModes = []string{"side-by-side", "side-by-side-show-both", "inline"}
 
-// Ref is one dropdown entry.
+// Ref is one ref entry: a diff side value and the label it shows.
 type Ref struct{ Value, Label string }
 
 // App renders pages for one repository and its review state.
@@ -44,17 +44,17 @@ type App struct {
 
 	mu        sync.Mutex // guards the commit-list reload and refs below
 	commitCap int        // -commits cap reapplied on every commit-list reload
-	extraRefs []Ref      // CLI-passed refs kept in the selects across reloads
+	extraRefs []Ref      // CLI-passed refs kept in the pickers across reloads
 	refs      []Ref
 }
 
 // New builds the app. maxCommits is the -commits cap, reapplied every time
 // the page handler reloads the commit list. The refs list feeds the page's
-// selects: the pseudo-refs, then the loaded commits, then any CLI-passed
-// side not already in the list.
+// From/To pickers: the pseudo-refs, the local branches, the loaded commits,
+// then any CLI-passed side not already in the list.
 func New(repo *git.Repo, store *review.Store, defaultRev, defaultRev2 string, maxCommits int) *App {
 	a := &App{repo: repo, store: store, defaultRev: defaultRev, defaultRev2: defaultRev2, commitCap: maxCommits}
-	// keep a CLI-passed ref visible in the selects even when it is outside
+	// keep a CLI-passed ref visible in the pickers even when it is outside
 	// the commit window or cannot be resolved
 	for _, s := range []string{defaultRev, defaultRev2} {
 		if s == "worktree" || s == "index" || s == "HEAD" {
@@ -66,13 +66,18 @@ func New(repo *git.Repo, store *review.Store, defaultRev, defaultRev2 string, ma
 	return a
 }
 
-// buildRefs lists the dropdown entries: the pseudo-refs, the commits, then
-// any CLI-passed refs the commit window does not cover. Callers hold a.mu.
+// buildRefs lists the picker entries: the pseudo-refs, the local branches,
+// the commits, then any CLI-passed refs the commit window does not cover.
+// The branch list refreshes on every reload like the commit list. Callers
+// hold a.mu.
 func (a *App) buildRefs() []Ref {
 	entries := []Ref{
 		{"worktree", "unstaged"},
 		{"index", "staged"},
 		{"HEAD", "HEAD"},
+	}
+	for _, b := range a.repo.Branches() {
+		entries = append(entries, Ref{b, b})
 	}
 	for _, c := range a.repo.Commits() {
 		entries = append(entries, Ref{c.Hash, c.Label})
@@ -227,8 +232,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Title:       title,
 		RepoDir:     a.repo.Dir,
 		Theme:       themeName,
-		RevOpts:     template.HTML(options(a.refs, rev)),
-		Rev2Opts:    template.HTML(options(a.refs, rev2)),
+		From:        pickerData{Value: rev, Label: refDisplay(a.refs, rev), Entries: pickerEntries(a.refs)},
+		To:          pickerData{Value: rev2, Label: refDisplay(a.refs, rev2), Entries: pickerEntries(a.refs)},
 		ThemeOpts:   template.HTML(options(themeOpts, themeName)),
 		WidthMin:    widthMin,
 		WidthMax:    widthMax,

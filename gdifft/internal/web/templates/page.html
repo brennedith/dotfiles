@@ -46,7 +46,7 @@
   }
   .bar-form { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; width: 100%; }
   .bar-right { margin-left: auto; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .brand { display: flex; align-items: center; gap: 9px; font: 700 15px var(--sans); letter-spacing: -.01em; white-space: nowrap; }
+  .brand { display: flex; align-items: center; gap: 9px; font: 700 15px var(--sans); letter-spacing: -.01em; white-space: nowrap; color: var(--fg); text-decoration: none; }
   .bar label {
     display: flex; align-items: center; gap: 6px; white-space: nowrap;
     color: var(--muted); font-size: 12.5px; font-weight: 500;
@@ -64,7 +64,21 @@
   }
   .bar select:hover, .bar input:hover { border-color: var(--accent); }
   .bar select:focus, .bar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-dim); }
-  .bar select[name="rev"], .bar select[name="rev2"] { max-width: 38ch; }
+  .picker { position: relative; display: inline-flex; }
+  .bar .picker-input { width: 30ch; cursor: text; }
+  .picker-list {
+    position: absolute; top: calc(100% + 4px); left: 0; z-index: 30;
+    min-width: 100%; max-width: 46ch; max-height: 320px; overflow-y: auto;
+    margin: 0; padding: 4px; list-style: none;
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    box-shadow: var(--shadow);
+  }
+  .picker-list li {
+    padding: 5px 9px; border-radius: var(--radius-sm); cursor: pointer;
+    font: 12.5px var(--mono); color: var(--fg);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .picker-list li.active { background: var(--accent-dim); }
   .switch-btn, .side-toggle {
     align-self: center; width: 28px; height: 28px; flex: 0 0 auto;
     display: grid; place-items: center; cursor: pointer;
@@ -256,10 +270,10 @@
 <header class="bar">
   <form class="bar-form" method="get">
     <button type="button" class="side-toggle" id="sideToggle" title="Hide or show the files and commits sidebar" aria-label="Toggle sidebar"><svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2"/><path d="M6.25 2.75v10.5"/></svg></button>
-    <span class="brand">gdifft</span>
-    <label>from <select name="rev" onchange="this.form.submit()">{{.RevOpts}}</select></label>
+    <a class="brand" href="/" title="Reset both sides to HEAD">gdifft</a>
+    <label>from <span class="picker"><input type="hidden" name="rev" value="{{.From.Value}}"><input class="picker-input" type="text" value="{{.From.Label}}" autocomplete="off" spellcheck="false"><ul class="picker-list" hidden>{{.From.Entries}}</ul></span></label>
     <button type="button" class="switch-btn" title="Switch sides">&#8646;</button>
-    <label>to <select name="rev2" onchange="this.form.submit()">{{.Rev2Opts}}</select></label>
+    <label>to <span class="picker"><input type="hidden" name="rev2" value="{{.To.Value}}"><input class="picker-input" type="text" value="{{.To.Label}}" autocomplete="off" spellcheck="false"><ul class="picker-list" hidden>{{.To.Entries}}</ul></span></label>
     <span class="bar-right">
       <label>width <input name="width" type="number" min="{{.WidthMin}}" max="{{.WidthMax}}" step="10" value="{{.Width}}" onchange="this.form.submit()"> <span class="unit">ch</span></label>
       <button type="button" class="fit-btn" id="fitBtn" title="Set the width to the largest value that fits the window">Fit</button>
@@ -291,17 +305,45 @@
 </div>
 <script>
 (function () {
+  function barHeight() {
+    return parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--barh")) || 90;
+  }
   function setBarH() {
     var bar = document.querySelector(".bar");
     if (bar) {
       document.documentElement.style.setProperty("--barh", bar.offsetHeight + "px");
     }
+    alignPin();
   }
   setBarH();
   window.addEventListener("resize", setBarH);
 
+  // the tree pin: a clicked section header rests under the bar and stays
+  // there while lazy diffs above it load; only user scrolling releases it,
+  // since programmatic scrollTo fires no wheel or touch events
+  var pin = null;
+  function pinTo(el) {
+    pin = el;
+    alignPin();
+  }
+  function alignPin() {
+    if (!pin) { return; }
+    window.scrollTo({ top: pin.getBoundingClientRect().top + window.scrollY - barHeight(), behavior: "instant" });
+  }
+  function releasePin() { pin = null; }
+  ["wheel", "touchmove", "touchstart"].forEach(function (ev) {
+    window.addEventListener(ev, releasePin, { passive: true });
+  });
+  window.addEventListener("keydown", function (e) {
+    if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].indexOf(e.key) >= 0) { releasePin(); }
+  });
+  window.addEventListener("pointerdown", function (e) {
+    // a press at the far right edge is a scrollbar drag
+    if (e.clientX >= window.innerWidth - 18) { releasePin(); }
+  });
+
   function updateStuck() {
-    var barh = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--barh")) || 90;
+    var barh = barHeight();
     var heads = document.querySelectorAll(".file-sec h2");
     for (var i = 0; i < heads.length; i++) {
       var h = heads[i];
@@ -379,6 +421,100 @@
     form.submit();
   });
 
+  document.querySelector(".brand").addEventListener("click", function (e) {
+    e.preventDefault();
+    var form = document.querySelector(".bar-form");
+    form.elements["rev"].value = "HEAD";
+    form.elements["rev2"].value = "HEAD";
+    form.submit();
+  });
+
+  // the ref pickers: the text input shows the current label; typing filters
+  // the server-rendered entries, Enter picks the active one or submits typed
+  // text as-is when nothing matches
+  document.querySelectorAll(".picker").forEach(function (picker) {
+    var input = picker.querySelector(".picker-input");
+    var list = picker.querySelector(".picker-list");
+    var side = picker.querySelector("input[type=hidden]");
+    var items = list.querySelectorAll("li");
+    var serverLabel = input.value;
+    var active = -1;
+
+    function visible() {
+      var vis = [];
+      items.forEach(function (li) { if (!li.hidden) { vis.push(li); } });
+      return vis;
+    }
+    function labelFor(value) {
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].getAttribute("data-value") === value) { return items[i].textContent; }
+      }
+      return serverLabel;
+    }
+    function open(filter) {
+      var q = filter ? input.value.trim().toLowerCase() : "";
+      items.forEach(function (li) {
+        var hay = (li.getAttribute("data-value") + " " + li.textContent).toLowerCase();
+        li.hidden = q !== "" && hay.indexOf(q) < 0;
+        li.classList.remove("active");
+      });
+      list.hidden = false;
+      var vis = visible();
+      active = -1;
+      vis.forEach(function (li, i) { if (active < 0 && li.getAttribute("data-value") === side.value) { active = i; } });
+      if (active < 0 && vis.length) { active = 0; }
+      if (active >= 0) {
+        vis[active].classList.add("active");
+        vis[active].scrollIntoView({ block: "nearest" });
+      }
+    }
+    function close(restore) {
+      list.hidden = true;
+      items.forEach(function (li) { li.hidden = false; li.classList.remove("active"); });
+      active = -1;
+      if (restore) { input.value = labelFor(side.value); }
+    }
+    function choose(li) {
+      side.value = li.getAttribute("data-value");
+      input.value = li.textContent;
+      close(false);
+      input.form.submit();
+    }
+
+    input.addEventListener("focus", function () { open(false); });
+    input.addEventListener("input", function () { open(true); });
+    input.addEventListener("blur", function () { close(true); });
+    input.addEventListener("keydown", function (e) {
+      var vis = visible();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (list.hidden) { open(false); vis = visible(); }
+        if (!vis.length) { return; }
+        if (active >= 0 && vis[active]) { vis[active].classList.remove("active"); }
+        active = (active + (e.key === "ArrowDown" ? 1 : -1) + vis.length) % vis.length;
+        vis[active].classList.add("active");
+        vis[active].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter") {
+        var raw = input.value.trim();
+        if (raw === "") { close(true); return; }
+        if (active >= 0 && vis[active]) { choose(vis[active]); return; }
+        side.value = raw;
+        close(false);
+        input.form.submit();
+      } else if (e.key === "Escape") {
+        close(true);
+        input.blur();
+      }
+    });
+    list.addEventListener("mousedown", function (e) {
+      var li = e.target.closest("li");
+      if (!li) { return; }
+      // choose before the input's blur can restore the label
+      e.preventDefault();
+      choose(li);
+    });
+  });
+
   function updateCounter() {
     var el = document.getElementById("filesCount");
     if (!el) { return; }
@@ -416,6 +552,8 @@
         // the fetch may have landed after a collapse
         var w = sec.querySelector(".wrap");
         if (w && sec.classList.contains("collapsed")) { w.classList.add("collapsed"); }
+        // the swapped-in content may have grown above a pinned header
+        alignPin();
       })
       .catch(function () { sec.removeAttribute("data-loading"); });
   }
@@ -448,6 +586,12 @@
   document.querySelectorAll(".wrap.pending").forEach(function (w) { observer.observe(w); });
 
   document.addEventListener("click", function (e) {
+    var treeLink = e.target.closest('.files a[href^="#"]');
+    if (treeLink) {
+      var target = document.getElementById(treeLink.getAttribute("href").slice(1));
+      if (target) { e.preventDefault(); pinTo(target); }
+      return;
+    }
     var btn = e.target.closest(".switch-btn");
     if (btn) {
       var form = btn.closest("form");

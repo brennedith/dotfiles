@@ -112,7 +112,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	rev, rev2 := "HEAD", "worktree"
+	rev, rev2 := "HEAD", "HEAD"
 	if len(opts.Positional) > 0 {
 		rev = repo.ResolveRef(opts.Positional[0])
 	}

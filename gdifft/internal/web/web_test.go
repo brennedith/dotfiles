@@ -259,10 +259,11 @@ func TestNewRefs(t *testing.T) {
 		t.Fatal(err)
 	}
 	commits := repo.Commits()
+	branch := gitIn(t, repo.Dir, "branch", "--show-current")
 
 	app := New(repo, nil, "HEAD", "worktree", 500)
-	if len(app.refs) != 5 {
-		t.Fatalf("got %d entries, want 5", len(app.refs))
+	if len(app.refs) != 6 {
+		t.Fatalf("got %d entries, want 6", len(app.refs))
 	}
 	if app.refs[0] != (Ref{"worktree", "unstaged"}) {
 		t.Errorf("entry 0 = %+v", app.refs[0])
@@ -273,14 +274,17 @@ func TestNewRefs(t *testing.T) {
 	if app.refs[2] != (Ref{"HEAD", "HEAD"}) {
 		t.Errorf("entry 2 = %+v", app.refs[2])
 	}
-	if app.refs[3].Value != commits[0].Hash {
-		t.Errorf("entry 3 = %+v", app.refs[3])
+	if app.refs[3] != (Ref{branch, branch}) {
+		t.Errorf("entry 3 = %+v, want the local branch %+v", app.refs[3], Ref{branch, branch})
 	}
-	if app.refs[4].Value != commits[1].Hash {
+	if app.refs[4].Value != commits[0].Hash {
 		t.Errorf("entry 4 = %+v", app.refs[4])
 	}
+	if app.refs[5].Value != commits[1].Hash {
+		t.Errorf("entry 5 = %+v", app.refs[5])
+	}
 
-	// a CLI-passed ref outside the commit window stays visible in the selects
+	// a CLI-passed ref outside the commit window stays visible in the pickers
 	extra := New(repo, nil, "no-such-ref", "worktree", 500)
 	last := extra.refs[len(extra.refs)-1]
 	if last != (Ref{"no-such-ref", "no-such-ref"}) {
@@ -1107,9 +1111,9 @@ func TestHandlerCommitListRefreshed(t *testing.T) {
 	if newIdx < 0 || oldIdx < 0 || newIdx >= oldIdx {
 		t.Errorf("the new commit should lead the sidebar list: new=%d old=%d", newIdx, oldIdx)
 	}
-	// and is selectable in both rev selects
-	if n := strings.Count(body, `<option value="`+newFull+`"`); n != 2 {
-		t.Errorf("the new commit should appear in both selects, got %d options", n)
+	// and is selectable in both ref pickers
+	if n := strings.Count(body, `data-value="`+newFull+`"`); n != 2 {
+		t.Errorf("the new commit should appear in both pickers, got %d entries", n)
 	}
 	if !strings.Contains(body, "add b") {
 		t.Error("the new commit's subject should render")
@@ -1125,6 +1129,103 @@ func TestHandlerCommitListRefreshed(t *testing.T) {
 	}
 	if strings.Contains(body, `data-commit="`+oldFull+`"`) {
 		t.Error("the capped reload should drop commits beyond the cap")
+	}
+}
+
+// TestHandlerDefaultsHEADHEAD serves the page with no query params: both
+// sides open at HEAD, the empty state names HEAD on both, and both pickers
+// carry HEAD as their current value and entry.
+func TestHandlerDefaultsHEADHEAD(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "HEAD", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `<title>difftastic — HEAD vs HEAD</title>`) {
+		t.Error("the page should open at HEAD vs HEAD")
+	}
+	if !strings.Contains(body, "No changed files (HEAD vs HEAD)") {
+		t.Error("the empty state should name both sides as HEAD")
+	}
+	if n := strings.Count(body, `name="rev" value="HEAD"`); n != 1 {
+		t.Errorf("the from side should carry HEAD, got %d", n)
+	}
+	if n := strings.Count(body, `name="rev2" value="HEAD"`); n != 1 {
+		t.Errorf("the to side should carry HEAD, got %d", n)
+	}
+	if n := strings.Count(body, `data-value="HEAD"`); n != 2 {
+		t.Errorf("HEAD should be an entry in both pickers, got %d", n)
+	}
+}
+
+// TestHandlerBranchCompare compares the default branch against a feature
+// branch holding commits the loaded log does not: those commits lead the
+// commit list, newest first, highlighted and clickable one at a time, with
+// the reviewed state honoured and the branch selectable in both pickers.
+func TestHandlerBranchCompare(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "base")
+	base := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	mainBranch := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "checkout", "-q", "-b", "feature")
+	writeFile(t, repo, "b.txt", "two\n")
+	commitAll(t, repo, "feat one")
+	feat1 := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "c.txt", "three\n")
+	commitAll(t, repo, "feat two")
+	feat2 := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	gitIn(t, repo.Dir, "checkout", "-q", mainBranch)
+
+	// the newest branch commit's change is already reviewed
+	key := repo.CommitContentKey(feat2, feat1)
+	seedReview(t, `{"`+key+`":["c.txt"]}`)
+
+	app := New(repo, review.Open(gitDir(t)), mainBranch, "feature", 500)
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev="+mainBranch+"&rev2=feature", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+
+	f2, f1 := sidebarEntry(body, feat2), sidebarEntry(body, feat1)
+	if f2 == "" || f1 == "" {
+		t.Fatalf("the branch commits should lead the commit list: %s", body)
+	}
+	// newest first, above the pseudo-refs
+	if strings.Index(body, f2) >= strings.Index(body, f1) {
+		t.Error("the delta should list the newest commit first")
+	}
+	if strings.Index(body, f1) >= strings.Index(body, `data-commit="worktree"`) {
+		t.Error("the delta should sit above the unstaged entry")
+	}
+	// highlighted and clickable one commit at a time
+	if !strings.Contains(f2, `class="commit cur done"`) {
+		t.Errorf("the reviewed branch commit should be current and done: %s", f2)
+	}
+	if !strings.Contains(f1, `class="commit cur"`) {
+		t.Errorf("the pending branch commit should be current: %s", f1)
+	}
+	if !strings.Contains(f2, `href="/?rev=`+feat1+`&rev2=`+feat2+`&`) {
+		t.Errorf("the entry should diff the commit against its parent: %s", f2)
+	}
+	if !strings.Contains(f2, `data-tip="+1 &minus;0"`) {
+		t.Errorf("the entry should carry its own diff totals: %s", f2)
+	}
+	// the loaded log keeps its place: base stays listed and unmarked
+	if baseEntry := sidebarEntry(body, base); baseEntry == "" || strings.Contains(baseEntry, "cur") {
+		t.Errorf("the base commit should stay plain in the log: %s", baseEntry)
+	}
+	// the branch is selectable in both pickers
+	if n := strings.Count(body, `data-value="feature"`); n != 2 {
+		t.Errorf("the branch should be an entry in both pickers, got %d", n)
 	}
 }
 

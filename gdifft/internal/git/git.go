@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,6 +206,45 @@ func (r *Repo) ContentKey(rev string) string {
 	return r.ContentKeyOf(hash)
 }
 
+// parseLog parses git log output in the commit\x1f header format with
+// numstat rows into commits, newest first.
+func (r *Repo) parseLog(out []byte) []Commit {
+	var commits []Commit
+	var cur *Commit
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "commit\x1f") {
+			parts := strings.Split(line, "\x1f")
+			// a merge shows only its first parent; that keeps "one by one" linear
+			parent := r.emptyTree
+			if parts[2] != "" {
+				parent = strings.Split(parts[2], " ")[0]
+			}
+			commits = append(commits, Commit{
+				Hash: parts[1], Parent: parent,
+				Subject: parts[3],
+				Label:   parts[1][:7] + " " + parts[3],
+			})
+			cur = &commits[len(commits)-1]
+		} else if line != "" && cur != nil {
+			// numstat rows: added, deleted, path; "-" for a binary file
+			parts := strings.SplitN(line, "\t", 3)
+			if len(parts) < 3 {
+				continue
+			}
+			if parts[0] != "-" {
+				n, _ := strconv.Atoi(parts[0])
+				cur.Add += n
+			}
+			if parts[1] != "-" {
+				n, _ := strconv.Atoi(parts[1])
+				cur.Del += n
+			}
+			cur.Files = append(cur.Files, parts[2])
+		}
+	}
+	return commits
+}
+
 // LoadCommits reads up to maxCommits commits (-1 = all) with their parents,
 // files and line-count sums, newest first, replacing the loaded list. Content
 // keys carry over by hash, so a reload does not recompute patch-ids for
@@ -220,38 +260,7 @@ func (r *Repo) LoadCommits(maxCommits int) error {
 		if err != nil {
 			return err
 		}
-		var cur *Commit
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasPrefix(line, "commit\x1f") {
-				parts := strings.Split(line, "\x1f")
-				// a merge shows only its first parent; that keeps "one by one" linear
-				parent := r.emptyTree
-				if parts[2] != "" {
-					parent = strings.Split(parts[2], " ")[0]
-				}
-				commits = append(commits, Commit{
-					Hash: parts[1], Parent: parent,
-					Subject: parts[3],
-					Label:   parts[1][:7] + " " + parts[3],
-				})
-				cur = &commits[len(commits)-1]
-			} else if line != "" && cur != nil {
-				// numstat rows: added, deleted, path; "-" for a binary file
-				parts := strings.SplitN(line, "\t", 3)
-				if len(parts) < 3 {
-					continue
-				}
-				if parts[0] != "-" {
-					n, _ := strconv.Atoi(parts[0])
-					cur.Add += n
-				}
-				if parts[1] != "-" {
-					n, _ := strconv.Atoi(parts[1])
-					cur.Del += n
-				}
-				cur.Files = append(cur.Files, parts[2])
-			}
-		}
+		commits = r.parseLog(out)
 	}
 	r.mu.Lock()
 	keys := map[string]string{}
@@ -272,10 +281,14 @@ func (r *Repo) LoadCommits(maxCommits int) error {
 }
 
 // ResolveRef expands a short hash to its full form; worktree, index and HEAD
-// pass through unchanged. An unknown ref is left as-is — the diff will fail
-// and the error card says why.
+// pass through unchanged. A branch name passes through as its name so the
+// page shows it as typed; tags and hashes still expand. An unknown ref is
+// left as-is — the diff will fail and the error card says why.
 func (r *Repo) ResolveRef(s string) string {
 	if s == "worktree" || s == "index" || s == "HEAD" {
+		return s
+	}
+	if _, err := runGit("rev-parse", "--verify", "-q", "refs/heads/"+s); err == nil {
 		return s
 	}
 	out, err := runGit("rev-parse", "--verify", s)
@@ -283,6 +296,21 @@ func (r *Repo) ResolveRef(s string) string {
 		return s
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// Branches lists the local branch names, as git sorts them.
+func (r *Repo) Branches() []string {
+	out, err := runGit("for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line != "" {
+			names = append(names, strings.TrimSpace(line))
+		}
+	}
+	return names
 }
 
 // ValidatePositional rejects a path that exists on disk passed as a ref: it
@@ -494,6 +522,45 @@ func (r *Repo) CoveredCommits(rev, rev2 string) []string {
 		}
 	}
 	return hashes
+}
+
+// DeltaCommits returns the commits the rev/rev2 pair covers that the loaded
+// log does not hold — a branch against another branch, say — newest first,
+// or nil when every covered commit is loaded or the pair covers nothing.
+func (r *Repo) DeltaCommits(rev, rev2 string) []Commit {
+	covered := r.CoveredCommits(rev, rev2)
+	if len(covered) == 0 {
+		return nil
+	}
+	r.mu.Lock()
+	loaded := map[string]bool{}
+	for i := range r.commits {
+		loaded[r.commits[i].Hash] = true
+	}
+	r.mu.Unlock()
+	var missing []string
+	for _, h := range covered {
+		if !loaded[h] {
+			missing = append(missing, h)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	args := append([]string{"log", "--no-walk", "--numstat", "--no-renames", "--pretty=format:commit\x1f%H\x1f%P\x1f%s"}, missing...)
+	out, err := runGit(args...)
+	if err != nil {
+		return nil
+	}
+	parsed := r.parseLog(out)
+	// --no-walk orders by its own rules; the rev-list order (newest first)
+	// is what callers expect
+	order := map[string]int{}
+	for i, h := range missing {
+		order[h] = i
+	}
+	sort.SliceStable(parsed, func(a, b int) bool { return order[parsed[a].Hash] < order[parsed[b].Hash] })
+	return parsed
 }
 
 // CommitMessages returns the full messages of the commits in the rev..rev2

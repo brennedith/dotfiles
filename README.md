@@ -12,12 +12,19 @@ run side by side. `-ip IP` and `-port PORT` bind a chosen address instead;
 each is optional, and a taken or malformed address exits with an error rather
 than falling back to another port.
 
-REV defaults to HEAD; REV2 defaults to the worktree (unstaged). Pass two
-sides to diff them, e.g. `gdifft HEAD HEAD~1`. In the browser, both selects
-take any commit, HEAD, the index (staged) or the worktree (unstaged), and the
-swap button exchanges the two sides. Review state persists in the repo's git
-dir and never enters the worktree. It is keyed by the content of the diff
-(git patch-id), so it survives a rebase that does not change the diff.
+With no REV/REV2 arguments the page opens with both sides at HEAD; pass two
+sides to diff them, e.g. `gdifft HEAD HEAD~1`. In the browser, From and To are
+filtrable pickers: the text input shows the current side and typing filters the
+entries by a case-insensitive substring of the hash, branch name or subject.
+Enter picks the highlighted entry, or submits typed text that matches no entry
+(a tag, a remote ref, a hash outside the commit window) as-is. The entries are
+unstaged, staged, HEAD, the local branches, the loaded commits, and any
+CLI-passed ref outside the commit window; the branch list refreshes with the
+commit list. The swap button exchanges the two sides, and clicking the gdifft
+brand resets both sides to HEAD while keeping the other controls. Review state
+persists in the repo's git dir and never enters the worktree. It is keyed by
+the content of the diff (git patch-id), so it survives a rebase that does not
+change the diff.
 The topbar also picks difftastic's syntax highlighting (on/off, on by
 default), the display mode (side-by-side by default, side-by-side-show-both
 or inline) and the context line count (default 3); the width field sets the
@@ -26,7 +33,10 @@ that fits the window. The sidebar toggle collapses the files and commits
 list and its state persists per browser origin; the Files heading counts
 reviewed files and the lines left to review, and hovering a commit shows
 the +/− totals of its own diff; the commit list highlights the commits the
-current diff covers.
+current diff covers, and when the pair covers commits the loaded commit list
+does not hold — a branch against another branch, say — those commits lead the
+list, highlighted, and review one commit at a time like the list's own
+entries.
 
 When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
 `.github/`), the stats row gains one chip per owner group: the group, how
