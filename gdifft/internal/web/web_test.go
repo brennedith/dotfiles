@@ -227,6 +227,9 @@ func TestSectionHead(t *testing.T) {
 	if !strings.Contains(nested, `<span class="pdir">src/sub/</span><span class="pfile">a.txt</span>`) {
 		t.Errorf("the path should split into a muted dir and a bold file: %s", nested)
 	}
+	if !strings.Contains(nested, `class="copy" data-copy="src/sub/a.txt"`) {
+		t.Errorf("the copy button should carry the full repo-relative path: %s", nested)
+	}
 
 	done := sectionHead(0, f, true, "worktree", "/")
 	if !strings.Contains(done, "\u2713 Reviewed") {
@@ -237,6 +240,9 @@ func TestSectionHead(t *testing.T) {
 	}
 	if !strings.Contains(done, `aria-expanded="false"`) {
 		t.Errorf("done section should start collapsed: %s", done)
+	}
+	if !strings.Contains(done, `class="copy" data-copy="a.txt"`) {
+		t.Errorf("the reviewed header should still carry the copy button: %s", done)
 	}
 
 	spaced := git.File{Path: "a b&c.txt", Status: "M", Added: intPtr(1), Deleted: intPtr(0)}
@@ -658,6 +664,42 @@ func TestHandlerExpandCollapse(t *testing.T) {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %s", want)
 		}
+	}
+}
+
+// TestHandlerCopyButtons checks every file section's header carries one copy
+// button holding the file's full repo-relative path — the reviewed section
+// included, whose header is all that remains — and the page's script rides
+// the async clipboard API, with no legacy fallback.
+func TestHandlerCopyButtons(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	writeFile(t, repo, "src/deep/nested/file.go", "package deep\n")
+	seedReview(t, `{"worktree":["a.txt"]}`)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`class="copy" data-copy="a.txt"`,
+		`class="copy" data-copy="src/deep/nested/file.go"`,
+		`navigator.clipboard.writeText`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if n := strings.Count(body, `class="copy"`); n != 2 {
+		t.Errorf("every section should carry one copy button, got %d", n)
 	}
 }
 

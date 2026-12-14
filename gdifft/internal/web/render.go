@@ -161,6 +161,7 @@ type headData struct {
 	I      int
 	Dir    string
 	File   string
+	Path   string
 	Status string
 	Done   bool
 	Bin    bool
@@ -173,12 +174,13 @@ type headData struct {
 }
 
 // sectionHead renders the header bar for one file section: the chevron, the
-// status badge, the path with its directory muted, the line counts and the
-// review pill.
+// status badge, the path with its directory muted, the copy button, the line
+// counts and the review pill.
 func sectionHead(i int, f git.File, isDone bool, rev2, back string) string {
 	d := headData{
 		I:      i,
 		File:   f.Path,
+		Path:   f.Path,
 		Status: f.Status,
 		Done:   isDone,
 		Rev2:   urlQ(rev2),

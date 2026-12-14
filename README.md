@@ -24,7 +24,7 @@ commit list. The swap button exchanges the two sides, and clicking the gdifft
 brand resets both sides to HEAD while keeping the other controls. Review state
 persists in the repo's git dir and never enters the worktree. It is keyed by
 the content of the diff (git patch-id), so it survives a rebase that does not
-change the diff.
+change the diff. A file header's copy icon copies the file's repo-relative path.
 The topbar also picks difftastic's syntax highlighting (on/off, on by
 default), the display mode (side-by-side by default, side-by-side-show-both
 or inline) and the context line count (default 3); the width field sets the

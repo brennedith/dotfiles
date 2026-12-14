@@ -171,6 +171,15 @@
     padding: 5px 10px; font: 12px var(--mono); color: var(--fg);
     box-shadow: var(--shadow); max-width: 70vw; white-space: pre-wrap; overflow-wrap: anywhere;
   }
+  .toast {
+    position: fixed; z-index: 100; pointer-events: none;
+    right: 18px; bottom: 18px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 7px 14px; font: 12.5px var(--sans); color: var(--fg);
+    box-shadow: var(--shadow);
+    opacity: 0; transition: opacity .2s ease;
+  }
+  .toast.show { opacity: 1; }
   .st { font-size: 10px; font-weight: 800; border-radius: var(--radius-sm); padding: 1px 6px; flex: 0 0 auto; letter-spacing: .03em; }
   .stA { color: var(--add); background: color-mix(in srgb, var(--add) 15%, transparent); }
   .stD { color: var(--del); background: color-mix(in srgb, var(--del) 15%, transparent); }
@@ -225,12 +234,12 @@
   .file-sec h2.done .path, .file-sec h2.done .cnt { opacity: .55; }
   .file-sec .error-line { border-left: none; border-radius: 0; margin: 0; }
   .file-sec:has(> h2:only-child) h2 { position: static; border-bottom: none; border-radius: calc(var(--radius) - 1px); }
-  .chev {
+  .chev, .copy {
     flex: 0 0 auto; display: grid; place-items: center; cursor: pointer;
     background: none; border: none; border-radius: var(--radius-sm); padding: 3px;
     color: var(--muted); transition: all .15s ease;
   }
-  .chev:hover { color: var(--fg); background: var(--accent-dim); }
+  .chev:hover, .copy:hover { color: var(--fg); background: var(--accent-dim); }
   .chev-ic { transition: transform .15s ease; }
   .file-sec.collapsed .chev-ic { transform: rotate(-90deg); }
   .pending-line { padding: 20px 16px; color: var(--muted); font: 12px var(--mono); }
@@ -377,6 +386,19 @@
     if (el) { showTip(el); } else { hideTip(); }
   });
   document.addEventListener("scroll", hideTip, true);
+
+  var toastEl = document.createElement("div");
+  toastEl.className = "toast";
+  toastEl.setAttribute("role", "status");
+  toastEl.setAttribute("aria-live", "polite");
+  document.body.appendChild(toastEl);
+  var toastTimer = null;
+  function toast(msg) {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toastEl.classList.remove("show"); }, 2500);
+  }
 
   document.getElementById("sideToggle").addEventListener("click", function () {
     var hidden = document.body.classList.toggle("side-hidden");
@@ -605,6 +627,17 @@
       var sec = chev.closest(".file-sec");
       if (sec) {
         if (sec.classList.contains("collapsed")) { expandSec(sec); } else { setCollapsed(sec, true); }
+      }
+      return;
+    }
+    var copyBtn = e.target.closest(".copy");
+    if (copyBtn) {
+      // the clipboard API exists only in secure contexts, so a non-localhost
+      // bind has no navigator.clipboard to call
+      if (navigator.clipboard) {
+        navigator.clipboard.writeText(copyBtn.getAttribute("data-copy")).then(function () {
+          toast("Path copied");
+        }).catch(function () {});
       }
       return;
     }
