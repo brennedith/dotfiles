@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -996,6 +997,79 @@ func TestHandlerDisplayMode(t *testing.T) {
 		t.Error("the display select should select the requested mode")
 	}
 }
+
+// TestHandlerSystemTheme checks the theme select and rendering: system is
+// the default and leads the select, system-mode diffs reference the page's
+// custom properties instead of baked hex, and explicit themes render exactly
+// as before.
+func TestHandlerSystemTheme(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "src/a.go", "package a\n\nfunc F() {}\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "src/a.go", "package a\n\nfunc F() {}\nfunc G() {}\n")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	serve := func(query string) string {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", query, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s: status = %d, want 200", query, rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	// no theme param: the page is system, the select selects it first, and
+	// the page carries the light-scheme override the browser applies live
+	body := serve("/?rev=HEAD&rev2=worktree")
+	if !strings.Contains(body, `<body class="theme-system">`) {
+		t.Error("the page should default to the system theme")
+	}
+	sys := strings.Index(body, `<option value="system" selected>`)
+	graphite := strings.Index(body, `<option value="graphite">`)
+	if sys < 0 || graphite < 0 || sys > graphite {
+		t.Errorf("system should lead the select and be selected: %s", body)
+	}
+	if !strings.Contains(body, "@media (prefers-color-scheme: light)") {
+		t.Error("the page should carry the light-scheme override")
+	}
+	if !varColor.MatchString(body) {
+		t.Error("system diffs should reference CSS custom properties")
+	}
+
+	// an explicit theme pins: graphite keeps its baked hex and no variables
+	body = serve("/?rev=HEAD&rev2=worktree&theme=graphite")
+	if !strings.Contains(body, `<body class="theme-graphite">`) {
+		t.Error("graphite should pin the graphite theme")
+	}
+	if varColor.MatchString(body) {
+		t.Error("graphite diffs should carry baked hex, not variables")
+	}
+	body = serve("/?rev=HEAD&rev2=worktree&theme=paper")
+	if !strings.Contains(body, `<body class="theme-paper">`) {
+		t.Error("paper should pin the paper theme")
+	}
+	if varColor.MatchString(body) {
+		t.Error("paper diffs should carry baked hex, not variables")
+	}
+
+	// the lazy /diff path follows the same theme
+	for query, want := range map[string]bool{
+		"/diff?rev=HEAD&rev2=worktree&path=src/a.go&theme=system":   true,
+		"/diff?rev=HEAD&rev2=worktree&path=src/a.go&theme=graphite": false,
+	} {
+		body = serve(query)
+		if got := varColor.MatchString(body); got != want {
+			t.Errorf("%s: variable colors = %v, want %v", query, got, want)
+		}
+	}
+}
+
+// varColor matches a diff span colored through the page's custom properties;
+// the stylesheet's own var(--code-bg) must not match it.
+var varColor = regexp.MustCompile(`var\(--c\d`)
 
 func TestCompileOwnerPattern(t *testing.T) {
 	cases := []struct {

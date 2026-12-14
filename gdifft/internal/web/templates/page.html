@@ -10,7 +10,7 @@
     --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
     --sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   }
-  body.theme-graphite {
+  body.theme-graphite, body.theme-system {
     --bg: #242933; --panel: #2e3440; --panel2: #2a303c; --border: #3b4252;
     --fg: #eceff4; --muted: #8b95a5;
     --accent: #88c0d0; --accent-dim: rgba(136, 192, 208, .16);
@@ -18,6 +18,14 @@
     --code-bg: #1f242e;
     --shadow: 0 1px 2px rgba(0,0,0,.35), 0 10px 28px rgba(0,0,0,.25);
     --track: #2c323e;
+  }
+  /* difftastic renders system-mode diffs as for graphite, bright codes
+     included, so the light query fills both code slots */
+  body.theme-system {
+    --c0: #3b4252; --c1: #bf616a; --c2: #a3be8c; --c3: #ebcb8b;
+    --c4: #81a1c1; --c5: #b48ead; --c6: #88c0d0; --c7: #e5e9f0;
+    --c8: #4c566a; --c9: #bf616a; --c10: #a3be8c; --c11: #ebcb8b;
+    --c12: #81a1c1; --c13: #b48ead; --c14: #88c0d0; --c15: #eceff4;
   }
   body.theme-paper {
     --bg: #eceff4; --panel: #ffffff; --panel2: #f3f5f9; --border: #d8dee9;
@@ -27,6 +35,21 @@
     --code-bg: #fafbfc;
     --shadow: 0 1px 2px rgba(46,52,64,.08), 0 10px 28px rgba(46,52,64,.10);
     --track: #e3e8ef;
+  }
+  @media (prefers-color-scheme: light) {
+    body.theme-system {
+      --bg: #eceff4; --panel: #ffffff; --panel2: #f3f5f9; --border: #d8dee9;
+      --fg: #2e3440; --muted: #647080;
+      --accent: #3c7f96; --accent-dim: rgba(60, 127, 150, .13);
+      --add: #4d8a3e; --del: #a4454f; --mod: #8a6d1a; --error: #a4454f;
+      --code-bg: #fafbfc;
+      --shadow: 0 1px 2px rgba(46,52,64,.08), 0 10px 28px rgba(46,52,64,.10);
+      --track: #e3e8ef;
+      --c0: #2e3440; --c1: #a4454f; --c2: #4d8a3e; --c3: #8a6d1a;
+      --c4: #4a76a8; --c5: #8e5f88; --c6: #44879e; --c7: #5a6372;
+      --c8: #2e3440; --c9: #a4454f; --c10: #4d8a3e; --c11: #8a6d1a;
+      --c12: #4a76a8; --c13: #8e5f88; --c14: #44879e; --c15: #5a6372;
+    }
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; }

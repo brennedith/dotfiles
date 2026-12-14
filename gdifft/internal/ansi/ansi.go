@@ -22,8 +22,15 @@ type Theme struct {
 	Palette []string
 }
 
-// Themes are the palettes the page offers.
+// Themes are the palettes the page offers. The system theme's palette names
+// CSS custom properties the page defines per appearance, so its dark run
+// (bright codes) serves a light page too.
 var Themes = []Theme{
+	{"system", "dark", []string{
+		"var(--c0)", "var(--c1)", "var(--c2)", "var(--c3)",
+		"var(--c4)", "var(--c5)", "var(--c6)", "var(--c7)",
+		"var(--c8)", "var(--c9)", "var(--c10)", "var(--c11)",
+		"var(--c12)", "var(--c13)", "var(--c14)", "var(--c15)"}},
 	{"graphite", "dark", []string{
 		"#3b4252", "#bf616a", "#a3be8c", "#ebcb8b",
 		"#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
@@ -37,7 +44,7 @@ var Themes = []Theme{
 }
 
 // Default is the theme used when none is named.
-const Default = "graphite"
+const Default = "system"
 
 // Lookup finds a theme by name.
 func Lookup(name string) (Theme, bool) {

@@ -30,9 +30,12 @@ The topbar also picks difftastic's syntax highlighting (on/off, on by
 default), the display mode (side-by-side by default, side-by-side-show-both
 or inline) and the context line count (default 3); the width field sets the
 diff width in characters, and the Fit button sets it to the largest value
-that fits the window. The sidebar toggle collapses the files and commits
-list and its state persists per browser origin; the Files heading counts
-reviewed files and the lines left to review, and hovering a commit shows
+that fits the window. The theme follows the system by default — graphite's
+colors in dark or no preference, paper's in light, switching with the OS
+without a reload — and the select pins graphite or paper. The sidebar
+toggle collapses the files and commits list and its state persists per
+browser origin; the Files heading counts reviewed files and the lines left
+to review, and hovering a commit shows
 the +/− totals of its own diff; the commit list highlights the commits the
 current diff covers, and when the pair covers commits the loaded commit list
 does not hold — a branch against another branch, say — those commits lead the
