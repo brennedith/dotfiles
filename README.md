@@ -18,9 +18,10 @@ filtrable pickers: the text input shows the current side and typing filters the
 entries by a case-insensitive substring of the hash, branch name or subject.
 Enter picks the highlighted entry, or submits typed text that matches no entry
 (a tag, a remote ref, a hash outside the commit window) as-is. The entries are
-unstaged, staged, HEAD, the local branches, the loaded commits, and any
-CLI-passed ref outside the commit window; the branch list refreshes with the
-commit list. The swap button exchanges the two sides, and clicking the gdifft
+staged and unstaged — each listed only while its side holds changed files —
+then HEAD, the loaded commits, the local branches, and any CLI-passed ref
+outside the commit window; the branch list refreshes with the commit list. The
+swap button exchanges the two sides, and clicking the gdifft
 brand resets both sides to HEAD while keeping the other controls. Review state
 persists in the repo's git dir and never enters the worktree. It is keyed by
 the content of the diff (git patch-id), so it survives a rebase that does not

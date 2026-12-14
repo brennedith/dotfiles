@@ -66,9 +66,9 @@ type sidebarItem struct {
 // parent. Every commit the current diff covers wears the current highlight;
 // a commit greys out once every file in its own diff is reviewed. Commits a
 // branch comparison covers that the loaded log does not hold lead the list,
-// highlighted; the unstaged and staged pseudo-refs follow, matching the
-// picker order, with their done state computed against the canonical view
-// (HEAD vs the pseudo-ref).
+// highlighted; the staged and unstaged pseudo-refs follow — only the sides
+// that hold changed files — matching the picker order, with their done state
+// computed against the canonical view (HEAD vs the pseudo-ref).
 func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
 	covered := map[string]bool{}
@@ -114,13 +114,11 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 	for _, c := range a.repo.DeltaCommits(rev, rev2) {
 		items = append(items, item(c, true))
 	}
-	for _, ps := range []struct {
-		value, label string
-	}{
-		{"worktree", "unstaged"},
-		{"index", "staged"},
-	} {
-		files, _ := a.repo.ChangedFiles("HEAD", ps.value)
+	for _, ps := range pseudoRefSides {
+		if !a.sideHasFiles(ps.Value) {
+			continue
+		}
+		files, _ := a.repo.ChangedFiles("HEAD", ps.Value)
 		done := len(files) > 0
 		add, del := 0, 0
 		for _, f := range files {
@@ -130,22 +128,22 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			if f.Deleted != nil {
 				del += *f.Deleted
 			}
-			if !snap[ps.value][f.Path] {
+			if !snap[ps.Value][f.Path] {
 				done = false
 			}
 		}
 		items = append(items, sidebarItem{
 			Rev:     urlQ("HEAD"),
-			Rev2:    urlQ(ps.value),
+			Rev2:    urlQ(ps.Value),
 			Width:   width,
 			Theme:   urlQ(themeName),
 			Syntax:  urlQ(syntaxHighlight),
 			Display: urlQ(display),
 			Context: context,
-			Commit:  ps.value,
-			Cur:     rev2 == ps.value,
+			Commit:  ps.Value,
+			Cur:     rev2 == ps.Value,
 			Done:    done,
-			Label:   ps.label,
+			Label:   ps.Label,
 			Add:     add,
 			Del:     del,
 		})

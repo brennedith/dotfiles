@@ -50,8 +50,9 @@ type App struct {
 
 // New builds the app. maxCommits is the -commits cap, reapplied every time
 // the page handler reloads the commit list. The refs list feeds the page's
-// From/To pickers: the pseudo-refs, the local branches, the loaded commits,
-// then any CLI-passed side not already in the list.
+// From/To pickers: the pseudo-refs whose side holds changed files, HEAD, the
+// loaded commits, the local branches, then any CLI-passed side not already
+// in the list.
 func New(repo *git.Repo, store *review.Store, defaultRev, defaultRev2 string, maxCommits int) *App {
 	a := &App{repo: repo, store: store, defaultRev: defaultRev, defaultRev2: defaultRev2, commitCap: maxCommits}
 	// keep a CLI-passed ref visible in the pickers even when it is outside
@@ -66,21 +67,40 @@ func New(repo *git.Repo, store *review.Store, defaultRev, defaultRev2 string, ma
 	return a
 }
 
-// buildRefs lists the picker entries: the pseudo-refs, the local branches,
-// the commits, then any CLI-passed refs the commit window does not cover.
-// The branch list refreshes on every reload like the commit list. Callers
-// hold a.mu.
+// pseudoRefSides are the two pseudo-ref sides in picker order: staged
+// first, then unstaged.
+var pseudoRefSides = []Ref{{"index", "staged"}, {"worktree", "unstaged"}}
+
+// sideHasFiles reports whether a pseudo-ref side holds changed files. The
+// two sides measure against different bases: the staged side against HEAD,
+// the unstaged side against the index, so a staged-but-clean worktree
+// carries no unstaged entry.
+func (a *App) sideHasFiles(value string) bool {
+	base := "HEAD"
+	if value == "worktree" {
+		base = "index"
+	}
+	files, _ := a.repo.ChangedFiles(base, value)
+	return len(files) > 0
+}
+
+// buildRefs lists the picker entries: the pseudo-refs whose side holds
+// changed files, then HEAD, the commits newest first, the local branches,
+// and any CLI-passed refs the list does not already carry. The branch list
+// refreshes on every reload like the commit list. Callers hold a.mu.
 func (a *App) buildRefs() []Ref {
-	entries := []Ref{
-		{"worktree", "unstaged"},
-		{"index", "staged"},
-		{"HEAD", "HEAD"},
+	var entries []Ref
+	for _, ps := range pseudoRefSides {
+		if a.sideHasFiles(ps.Value) {
+			entries = append(entries, ps)
+		}
+	}
+	entries = append(entries, Ref{"HEAD", "HEAD"})
+	for _, c := range a.repo.Commits() {
+		entries = append(entries, Ref{c.Hash, c.Label})
 	}
 	for _, b := range a.repo.Branches() {
 		entries = append(entries, Ref{b, b})
-	}
-	for _, c := range a.repo.Commits() {
-		entries = append(entries, Ref{c.Hash, c.Label})
 	}
 	for _, e := range a.extraRefs {
 		found := false

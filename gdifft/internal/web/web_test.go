@@ -267,27 +267,57 @@ func TestNewRefs(t *testing.T) {
 	commits := repo.Commits()
 	branch := gitIn(t, repo.Dir, "branch", "--show-current")
 
+	// a clean worktree holds neither side: HEAD leads, then the commits
+	// newest first, then the branches
 	app := New(repo, nil, "HEAD", "worktree", 500)
-	if len(app.refs) != 6 {
-		t.Fatalf("got %d entries, want 6", len(app.refs))
+	if len(app.refs) != 4 {
+		t.Fatalf("got %d entries, want 4", len(app.refs))
 	}
-	if app.refs[0] != (Ref{"worktree", "unstaged"}) {
+	if app.refs[0] != (Ref{"HEAD", "HEAD"}) {
 		t.Errorf("entry 0 = %+v", app.refs[0])
 	}
-	if app.refs[1] != (Ref{"index", "staged"}) {
+	if app.refs[1].Value != commits[0].Hash {
 		t.Errorf("entry 1 = %+v", app.refs[1])
 	}
-	if app.refs[2] != (Ref{"HEAD", "HEAD"}) {
+	if app.refs[2].Value != commits[1].Hash {
 		t.Errorf("entry 2 = %+v", app.refs[2])
 	}
 	if app.refs[3] != (Ref{branch, branch}) {
 		t.Errorf("entry 3 = %+v, want the local branch %+v", app.refs[3], Ref{branch, branch})
 	}
-	if app.refs[4].Value != commits[0].Hash {
-		t.Errorf("entry 4 = %+v", app.refs[4])
+
+	// a staged file lists staged ahead of HEAD, and no unstaged entry while
+	// the worktree matches the index
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	gitIn(t, repo.Dir, "add", "a.txt")
+	app = New(repo, nil, "HEAD", "worktree", 500)
+	if len(app.refs) != 5 {
+		t.Fatalf("got %d entries, want 5", len(app.refs))
 	}
-	if app.refs[5].Value != commits[1].Hash {
-		t.Errorf("entry 5 = %+v", app.refs[5])
+	if app.refs[0] != (Ref{"index", "staged"}) {
+		t.Errorf("entry 0 = %+v", app.refs[0])
+	}
+	if app.refs[1] != (Ref{"HEAD", "HEAD"}) {
+		t.Errorf("entry 1 = %+v", app.refs[1])
+	}
+
+	// the worktree change brings unstaged in behind staged
+	writeFile(t, repo, "a.txt", "one\ntwo\nthree\n")
+	app = New(repo, nil, "HEAD", "worktree", 500)
+	if len(app.refs) != 6 {
+		t.Fatalf("got %d entries, want 6", len(app.refs))
+	}
+	if app.refs[0] != (Ref{"index", "staged"}) || app.refs[1] != (Ref{"worktree", "unstaged"}) {
+		t.Errorf("entries 0-1 = %+v %+v, want staged then unstaged", app.refs[0], app.refs[1])
+	}
+	if app.refs[2] != (Ref{"HEAD", "HEAD"}) {
+		t.Errorf("entry 2 = %+v", app.refs[2])
+	}
+	if app.refs[3].Value != commits[0].Hash {
+		t.Errorf("entry 3 = %+v", app.refs[3])
+	}
+	if app.refs[5] != (Ref{branch, branch}) {
+		t.Errorf("entry 5 = %+v, want the local branch %+v", app.refs[5], Ref{branch, branch})
 	}
 
 	// a CLI-passed ref outside the commit window stays visible in the pickers
@@ -497,11 +527,29 @@ func TestHandlerCommitHoverStats(t *testing.T) {
 		`data-commit="` + second + `" data-tip="+1 &minus;0"`,
 		`data-commit="` + first + `" data-tip="+1 &minus;0"`,
 		`data-commit="worktree" data-tip="+0 &minus;1"`,
-		`data-commit="index" data-tip="+0 &minus;0"`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing hover payload %q", want)
 		}
+	}
+	if entry := sidebarEntry(body, "index"); entry != "" {
+		t.Errorf("an empty staged side should carry no entry: %s", entry)
+	}
+
+	// staging the change moves the totals to the staged entry, which the
+	// now-empty unstaged side leaves out
+	gitIn(t, repo.Dir, "add", "a.txt")
+	rec = httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=worktree", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, `data-commit="index" data-tip="+0 &minus;1"`) {
+		t.Error("missing the staged hover payload")
+	}
+	if entry := sidebarEntry(body, "worktree"); entry != "" {
+		t.Errorf("an empty unstaged side should carry no entry: %s", entry)
 	}
 }
 
@@ -518,6 +566,83 @@ func sidebarEntry(body, commit string) string {
 		return ""
 	}
 	return body[start : i+end]
+}
+
+// TestHandlerSidebarPseudoOrder checks the sidebar's pseudo-refs follow the
+// picker order — staged before unstaged — and each appears only while its
+// side holds changed files.
+func TestHandlerSidebarPseudoOrder(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	writeFile(t, repo, "a.txt", "one\ntwo\n")
+	gitIn(t, repo.Dir, "add", "a.txt")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "index", 500)
+
+	serve := func() string {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=index", nil))
+		if rec.Code != 200 {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	// staged files but no unstaged: the staged entry leads and the empty
+	// unstaged side carries none
+	body := serve()
+	if sidebarEntry(body, "index") == "" {
+		t.Error("the staged side should carry an entry")
+	}
+	if entry := sidebarEntry(body, "worktree"); entry != "" {
+		t.Errorf("the empty unstaged side should carry no entry: %s", entry)
+	}
+
+	// the worktree change brings unstaged in behind staged
+	writeFile(t, repo, "a.txt", "one\ntwo\nthree\n")
+	body = serve()
+	staged, unstaged := sidebarEntry(body, "index"), sidebarEntry(body, "worktree")
+	if staged == "" || unstaged == "" {
+		t.Fatalf("both pseudo-refs should carry entries: %s", body)
+	}
+	if strings.Index(body, staged) >= strings.Index(body, unstaged) {
+		t.Error("staged should precede unstaged, matching the pickers")
+	}
+}
+
+// TestHandlerEmptySide checks a side with no changed files still diffs: its
+// entry is absent from both pickers and the sidebar, yet the picker's current
+// value keeps its label and the empty state renders.
+func TestHandlerEmptySide(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "worktree", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if strings.Contains(body, `data-value="worktree"`) {
+		t.Error("the empty worktree side should carry no picker entry")
+	}
+	if entry := sidebarEntry(body, "worktree"); entry != "" {
+		t.Errorf("the empty worktree side should carry no sidebar entry: %s", entry)
+	}
+	if !strings.Contains(body, `<input class="picker-input" type="text" value="unstaged"`) {
+		t.Error("the to picker should keep the unstaged label")
+	}
+	if !strings.Contains(body, "No changed files (HEAD vs unstaged)") {
+		t.Error("the empty state should name both sides")
+	}
 }
 
 // TestHandlerSidebarCoveredCommits checks the commit list marks every commit
@@ -569,7 +694,9 @@ func TestHandlerSidebarCoveredCommits(t *testing.T) {
 		t.Error("HEAD~1 lies outside the reversed range and should not be marked")
 	}
 
-	// a pseudo-ref view marks only the current entry
+	// a pseudo-ref view marks only the current entry; the worktree change
+	// gives the unstaged side its entry
+	writeFile(t, repo, "a.txt", "dirty\n")
 	body = serve("?rev=HEAD&rev2=worktree")
 	if !isCur(body, "worktree") {
 		t.Error("the unstaged entry should be marked current")
@@ -1224,6 +1351,8 @@ func TestHandlerBranchCompare(t *testing.T) {
 	commitAll(t, repo, "feat two")
 	feat2 := gitIn(t, repo.Dir, "rev-parse", "HEAD")
 	gitIn(t, repo.Dir, "checkout", "-q", mainBranch)
+	// an unstaged change gives the sidebar its unstaged entry
+	writeFile(t, repo, "a.txt", "one\ndirty\n")
 
 	// the newest branch commit's change is already reviewed
 	key := repo.CommitContentKey(feat2, feat1)
