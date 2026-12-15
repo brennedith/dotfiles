@@ -682,8 +682,10 @@ func TestHandlerSidebarCoveredCommits(t *testing.T) {
 	if isCur(body, hashes[0]) {
 		t.Errorf("the oldest commit lies outside the range but is marked")
 	}
-	if n := strings.Count(body, `class="commit cur`); n != 2 {
-		t.Errorf("the range view should mark 2 entries, got %d", n)
+	// the two covered commits plus the HEAD entry, which shares the mark of
+	// the commit it names
+	if n := strings.Count(body, `class="commit cur`); n != 3 {
+		t.Errorf("the range view should mark 3 entries, got %d", n)
 	}
 
 	// a reversed pair highlights the rev side, not the rev2 side
@@ -1530,5 +1532,127 @@ func TestHandlerOwnerFilterMarkup(t *testing.T) {
 		if n := strings.Count(body, want); n != 1 {
 			t.Errorf("%s should appear once, in the sidebar tree, got %d", want, n)
 		}
+	}
+}
+
+// mergeScenario builds a repo whose feature branch has merged main in, then
+// moves on: main carries a base and a main change, feature carries a base, a
+// feature commit and the merge, and a tip after it. It returns the repo, the
+// tip (HEAD), the merge commit, the merge's first parent, and main's change,
+// which feature's own history does not hold.
+func mergeScenario(t *testing.T) (repo *git.Repo, tip, merge, mergeParent, mainChange string) {
+	t.Helper()
+	repo = chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "base")
+	mainBranch := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "checkout", "-q", "-b", "feature")
+	writeFile(t, repo, "b.txt", "one\n")
+	commitAll(t, repo, "feat one")
+	gitIn(t, repo.Dir, "checkout", "-q", mainBranch)
+	writeFile(t, repo, "m.txt", "main\n")
+	commitAll(t, repo, "main change")
+	mainChange = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	gitIn(t, repo.Dir, "checkout", "-q", "feature")
+	gitIn(t, repo.Dir, "merge", "-q", "--no-ff", mainBranch, "-m", "merge main")
+	merge = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	mergeParent = gitIn(t, repo.Dir, "rev-parse", "HEAD^")
+	writeFile(t, repo, "c.txt", "tip\n")
+	commitAll(t, repo, "tip")
+	tip = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	return repo, tip, merge, mergeParent, mainChange
+}
+
+// TestHandlerSidebarHeadEntry checks the sidebar lists HEAD as its own entry
+// after the pseudo-refs and before the commits, opening the diff of HEAD
+// against its parent, and that the commit list is the first-parent chain: the
+// merge stands as a single entry carrying its own totals, none of main's
+// commits appear, and the pickers offer the same chain.
+func TestHandlerSidebarHeadEntry(t *testing.T) {
+	repo, tip, merge, _, mainChange := mergeScenario(t)
+	// an unstaged change gives the sidebar its unstaged entry, so HEAD can be
+	// seen to sit after the pseudo-refs
+	writeFile(t, repo, "a.txt", "one\ndirty\n")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "HEAD", 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev=HEAD&rev2=HEAD", nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+
+	// the sidebar carries HEAD as its own entry
+	head := sidebarEntry(body, "HEAD")
+	if head == "" {
+		t.Fatal("the sidebar should carry a HEAD entry")
+	}
+	// HEAD opens the diff of HEAD against its parent, the merge
+	if !strings.Contains(head, `href="/?rev=`+merge+`&rev2=HEAD&`) {
+		t.Errorf("HEAD should open the diff of HEAD against its parent: %s", head)
+	}
+	// HEAD sits after the unstaged pseudo-ref and leads the commits
+	unstaged := sidebarEntry(body, "worktree")
+	if unstaged == "" {
+		t.Fatal("the dirty worktree should carry an unstaged entry")
+	}
+	if strings.Index(body, unstaged) > strings.Index(body, head) {
+		t.Error("HEAD should sit after the pseudo-refs")
+	}
+	tipEntry := sidebarEntry(body, tip)
+	if tipEntry == "" || strings.Index(body, head) > strings.Index(body, tipEntry) {
+		t.Error("HEAD should lead the commits")
+	}
+
+	// the merge stands as a single entry carrying the totals of its own diff
+	// against its first parent: it brought in m.txt (+1)
+	mergeEntry := sidebarEntry(body, merge)
+	if mergeEntry == "" {
+		t.Fatal("the merge should carry an entry")
+	}
+	if !strings.Contains(mergeEntry, `data-tip="+1 &minus;0"`) {
+		t.Errorf("the merge should carry its own diff totals: %s", mergeEntry)
+	}
+	// none of main's commits appear in the sidebar
+	if entry := sidebarEntry(body, mainChange); entry != "" {
+		t.Errorf("main's commit should not appear in the sidebar: %s", entry)
+	}
+	// the pickers offer the same chain: HEAD and the commits, not main's
+	for _, want := range []string{tip, merge} {
+		if n := strings.Count(body, `data-value="`+want+`"`); n != 2 {
+			t.Errorf("picker should carry %s on both sides, got %d", want[:7], n)
+		}
+	}
+	if strings.Contains(body, `data-value="`+mainChange+`"`) {
+		t.Error("main's commit should not appear in the pickers")
+	}
+}
+
+// TestHandlerMergeMessages checks the messages above a merge's own diff list
+// the merge alone, not the commits it brought in.
+func TestHandlerMergeMessages(t *testing.T) {
+	repo, _, merge, mergeParent, _ := mergeScenario(t)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), mergeParent, merge, 500)
+
+	rec := httptest.NewRecorder()
+	app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev="+mergeParent+"&rev2="+merge, nil))
+	if rec.Code != 200 {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	body := rec.Body.String()
+	if n := strings.Count(body, `<details class="msg-card"`); n != 1 {
+		t.Errorf("the merge's view should carry one message card, got %d", n)
+	}
+	if !strings.Contains(body, `<span class="msg-subj">merge main</span>`) {
+		t.Error("the message card should be the merge's")
+	}
+	if strings.Contains(body, `<span class="msg-subj">main change</span>`) {
+		t.Error("the merge's messages should not list what it brought in")
 	}
 }

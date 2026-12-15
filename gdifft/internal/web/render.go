@@ -68,7 +68,12 @@ type sidebarItem struct {
 // branch comparison covers that the loaded log does not hold lead the list,
 // highlighted; the staged and unstaged pseudo-refs follow — only the sides
 // that hold changed files — matching the picker order, with their done state
-// computed against the canonical view (HEAD vs the pseudo-ref).
+// computed against the canonical view (HEAD vs the pseudo-ref). HEAD follows
+// the pseudo-refs as its own entry, the way the pickers order it: the same
+// mark and done state as the commit it names, opening the diff of HEAD
+// against its parent. The commit entries are the loaded first-parent chain —
+// a merge stands as a single entry carrying its own diff's totals — and the
+// commits a merge brought in are left out.
 func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
 	covered := map[string]bool{}
@@ -147,6 +152,14 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Add:     add,
 			Del:     del,
 		})
+	}
+	// HEAD leads the commits as its own entry, the way the pickers order it:
+	// the same diff as the commit it names, labeled HEAD and carrying no hash
+	if commits := a.repo.Commits(); len(commits) > 0 {
+		c := commits[0]
+		head := item(c, covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash))
+		head.Commit, head.Hash, head.Label, head.Rev2 = "HEAD", "", "HEAD", urlQ("HEAD")
+		items = append(items, head)
 	}
 	for _, c := range a.repo.Commits() {
 		items = append(items, item(c, covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash)))

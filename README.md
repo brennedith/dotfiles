@@ -42,14 +42,23 @@ does not hold — a branch against another branch, say — those commits lead th
 list, highlighted, and review one commit at a time like the list's own
 entries.
 
+The commit lists — the sidebar's, the delta entries a branch comparison
+leads with, the pickers' and the messages above the diff — show the
+branch's own history: the first-parent chain, where each merge commit
+stands as a single entry carrying the +/− totals of its own diff against
+its first parent and the commits a merge brought in are left out. The
+sidebar lists HEAD as its own entry too, after the staged and unstaged
+sides and before the commits, the way the pickers order them; clicking it
+opens HEAD's own changes, the diff of HEAD against its parent.
+
 When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
 `.github/`), the stats row gains one chip per owner group: the group, how
 many of the changed files it owns and their summed +/− lines, with files no
 pattern claims under `unowned`. Clicking a chip filters the file list to
 that group's files; clicking it again restores the full list.
 
-The commit list shows the 500 newest commits; `-commits N` changes that and
-`-commits -1` shows total history.
+The commit list shows the 500 newest commits of the chain; `-commits N`
+changes that and `-commits -1` shows the chain's total history.
 
 ## Build
 

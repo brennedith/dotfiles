@@ -30,7 +30,7 @@ type Repo struct {
 	emptyTree string // diff base for the first commit, which has no parent
 
 	mu      sync.Mutex // guards commits and each Commit's key
-	commits []Commit   // newest first
+	commits []Commit   // newest first along the first-parent chain
 }
 
 // Commit is one entry of the loaded log. Add and Del sum the commit's own
@@ -207,7 +207,9 @@ func (r *Repo) ContentKey(rev string) string {
 }
 
 // parseLog parses git log output in the commit\x1f header format with
-// numstat rows into commits, newest first.
+// numstat rows into commits, newest first. Merge rows carry their own diff's
+// numstat only when the log runs with --first-parent, which both callers
+// do; without it a merge parses as an empty +0 −0.
 func (r *Repo) parseLog(out []byte) []Commit {
 	var commits []Commit
 	var cur *Commit
@@ -245,12 +247,14 @@ func (r *Repo) parseLog(out []byte) []Commit {
 	return commits
 }
 
-// LoadCommits reads up to maxCommits commits (-1 = all) with their parents,
-// files and line-count sums, newest first, replacing the loaded list. Content
-// keys carry over by hash, so a reload does not recompute patch-ids for
-// commits it has already seen.
+// LoadCommits reads up to maxCommits commits (-1 = all) of the first-parent
+// chain with their parents, files and line-count sums, newest first,
+// replacing the loaded list. A merge stands as a single entry carrying the
+// sums of its own diff against its first parent; the commits a merge brought
+// in are left out. Content keys carry over by hash, so a reload does not
+// recompute patch-ids for commits it has already seen.
 func (r *Repo) LoadCommits(maxCommits int) error {
-	args := []string{"log", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--numstat", "--no-renames"}
+	args := []string{"log", "--first-parent", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--numstat", "--no-renames"}
 	if maxCommits > 0 {
 		args = append(args, "-"+strconv.Itoa(maxCommits))
 	}
@@ -495,22 +499,23 @@ func (r *Repo) LoadBlobs(rev, rev2 string, paths []string) map[BlobKey][]byte {
 	return data
 }
 
-// CoveredCommits returns the commits the rev..rev2 diff covers: those
-// reachable from rev2 but not rev, or from rev but not rev2 when that range
-// is empty, so a reversed pair still names its commit. Nil when either side
-// does not resolve to a commit or both name the same one.
+// CoveredCommits returns the commits the rev..rev2 diff covers: those on
+// rev2's first-parent chain that rev does not reach, or the other way round
+// when that range is empty, so a reversed pair still names its commit. A
+// merge stands as itself — the commits it brought in are not covered. Nil
+// when either side does not resolve to a commit or both name the same one.
 func (r *Repo) CoveredCommits(rev, rev2 string) []string {
 	h1, ok1 := r.CommitHashFor(rev)
 	h2, ok2 := r.CommitHashFor(rev2)
 	if !ok1 || !ok2 || h1 == h2 {
 		return nil
 	}
-	out, err := runGit("rev-list", h1+".."+h2)
+	out, err := runGit("rev-list", "--first-parent", h1+".."+h2)
 	if err != nil {
 		return nil
 	}
 	if strings.TrimSpace(string(out)) == "" {
-		out, err = runGit("rev-list", h2+".."+h1)
+		out, err = runGit("rev-list", "--first-parent", h2+".."+h1)
 		if err != nil {
 			return nil
 		}
@@ -525,8 +530,10 @@ func (r *Repo) CoveredCommits(rev, rev2 string) []string {
 }
 
 // DeltaCommits returns the commits the rev/rev2 pair covers that the loaded
-// log does not hold — a branch against another branch, say — newest first,
-// or nil when every covered commit is loaded or the pair covers nothing.
+// log does not hold — a branch against another branch, say — newest first
+// along the first-parent chain, or nil when every covered commit is loaded
+// or the pair covers nothing. A merge keeps the sums of its own diff against
+// its first parent.
 func (r *Repo) DeltaCommits(rev, rev2 string) []Commit {
 	covered := r.CoveredCommits(rev, rev2)
 	if len(covered) == 0 {
@@ -547,7 +554,7 @@ func (r *Repo) DeltaCommits(rev, rev2 string) []Commit {
 	if len(missing) == 0 {
 		return nil
 	}
-	args := append([]string{"log", "--no-walk", "--numstat", "--no-renames", "--pretty=format:commit\x1f%H\x1f%P\x1f%s"}, missing...)
+	args := append([]string{"log", "--no-walk", "--first-parent", "--numstat", "--no-renames", "--pretty=format:commit\x1f%H\x1f%P\x1f%s"}, missing...)
 	out, err := runGit(args...)
 	if err != nil {
 		return nil
@@ -564,12 +571,13 @@ func (r *Repo) DeltaCommits(rev, rev2 string) []Commit {
 }
 
 // CommitMessages returns the full messages of the commits in the rev..rev2
-// range; empty for worktree/index diffs.
+// range along the first-parent chain, so a merge's card lists the merge
+// alone and not what it brought in; empty for worktree/index diffs.
 func (r *Repo) CommitMessages(rev, rev2 string) []string {
 	if rev == "worktree" || rev == "index" || rev2 == "worktree" || rev2 == "index" {
 		return nil
 	}
-	out, err := runGit("log", "--pretty=format:rec\x1f%h %s%n%B", "--reverse", rev+".."+rev2)
+	out, err := runGit("log", "--first-parent", "--pretty=format:rec\x1f%h %s%n%B", "--reverse", rev+".."+rev2)
 	if err != nil {
 		return nil
 	}

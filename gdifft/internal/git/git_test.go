@@ -412,3 +412,136 @@ func TestDeltaCommits(t *testing.T) {
 		}
 	}
 }
+
+// mergeScenario builds a repo whose current branch has merged main in twice.
+// main carries m1..m4; the branch carries b1, then a merge of main at m3,
+// b2, a merge of main at m4, and b3. It returns the branch tip, the two
+// merge commits and one of main's commits (m3), which the branch's own
+// history does not hold.
+func mergeScenario(t *testing.T) (repo *Repo, tip, merge1, merge2, mainOnly string) {
+	t.Helper()
+	repo = chdirRepo(t)
+	writeFile(t, repo, "m1.txt", "one\n")
+	commitAll(t, repo, "m1")
+	main := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "checkout", "-q", "-b", "branch")
+	writeFile(t, repo, "b1.txt", "one\n")
+	commitAll(t, repo, "b1")
+	gitIn(t, repo.Dir, "checkout", "-q", main)
+	writeFile(t, repo, "m2.txt", "two\n")
+	commitAll(t, repo, "m2")
+	writeFile(t, repo, "m3.txt", "three\n")
+	commitAll(t, repo, "m3")
+	mainOnly = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	gitIn(t, repo.Dir, "checkout", "-q", "branch")
+	gitIn(t, repo.Dir, "merge", "-q", "--no-ff", main, "-m", "merge main one")
+	merge1 = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "b2.txt", "two\n")
+	commitAll(t, repo, "b2")
+	gitIn(t, repo.Dir, "checkout", "-q", main)
+	writeFile(t, repo, "m4.txt", "four\n")
+	commitAll(t, repo, "m4")
+	gitIn(t, repo.Dir, "checkout", "-q", "branch")
+	gitIn(t, repo.Dir, "merge", "-q", "--no-ff", main, "-m", "merge main two")
+	merge2 = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "b3.txt", "three\n")
+	commitAll(t, repo, "b3")
+	tip = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	return repo, tip, merge1, merge2, mainOnly
+}
+
+// TestLoadCommitsFirstParent checks the loaded log is the branch's
+// first-parent chain: the branch's commits and the merge commits down to the
+// branch point, newest first, with none of the commits the merges brought in
+// between them, and each merge carrying the +/− totals of its own diff
+// against its first parent instead of an empty +0 −0.
+func TestLoadCommitsFirstParent(t *testing.T) {
+	repo, tip, merge1, merge2, mainOnly := mergeScenario(t)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	commits := repo.Commits()
+	// b3, merge two, b2, merge one, b1, m1 — six entries: the branch's own
+	// chain down to the branch point, none of the commits the merges brought
+	// in (m2, m3, m4)
+	if len(commits) != 6 {
+		t.Fatalf("got %d commits, want 6: %+v", len(commits), commits)
+	}
+	byHash := map[string]Commit{}
+	for _, c := range commits {
+		byHash[c.Hash] = c
+		if c.Hash == mainOnly {
+			t.Error("main's commit should not appear in the branch's log")
+		}
+	}
+	if commits[0].Hash != tip || commits[1].Hash != merge2 || commits[2].Subject != "b2" || commits[3].Hash != merge1 || commits[4].Subject != "b1" || commits[5].Subject != "m1" {
+		t.Errorf("chain = %v, want b3, merge two, b2, merge one, b1, m1", commits)
+	}
+	// the merges carry the totals of their own diff against their first
+	// parent: merge two brings m4 (+1), merge one brings m2 and m3 (+2)
+	m2 := byHash[merge2]
+	if m2.Add != 1 || m2.Del != 0 || len(m2.Files) != 1 || m2.Files[0] != "m4.txt" {
+		t.Errorf("merge two = +%d −%d %v, want +1 −0 [m4.txt]", m2.Add, m2.Del, m2.Files)
+	}
+	m1 := byHash[merge1]
+	if m1.Add != 2 || m1.Del != 0 || len(m1.Files) != 2 {
+		t.Errorf("merge one = +%d −%d %v, want +2 −0 [m2.txt m3.txt]", m1.Add, m1.Del, m1.Files)
+	}
+	// a merge's parent stays its first parent, so its diff opens against it
+	b2 := gitIn(t, repo.Dir, "rev-parse", merge2+"^")
+	if m2.Parent != b2 {
+		t.Errorf("merge two parent = %s, want its first parent %s", m2.Parent[:7], b2[:7])
+	}
+}
+
+// TestCoveredCommitsMerge checks a merge pair covers the merge alone: the
+// commits the merge brought in are not part of the range, so the merge's
+// messages card lists the merge and not what it brought in.
+func TestCoveredCommitsMerge(t *testing.T) {
+	repo, tip, merge1, _, _ := mergeScenario(t)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	// the pair below merge one covers merge one alone
+	parent := gitIn(t, repo.Dir, "rev-parse", merge1+"^")
+	got := repo.CoveredCommits(parent, merge1)
+	if len(got) != 1 || got[0] != merge1 {
+		t.Errorf("CoveredCommits(merge1^, merge1) = %v, want the merge alone", got)
+	}
+	msgs := repo.CommitMessages(parent, merge1)
+	if len(msgs) != 1 || !strings.Contains(msgs[0], "merge main one") {
+		t.Errorf("CommitMessages = %v, want the merge's message alone", msgs)
+	}
+	// the branch's own range still names its commits, merges included,
+	// newest first: b3, merge two, b2, merge one
+	got = repo.CoveredCommits(gitIn(t, repo.Dir, "rev-parse", tip+"~4"), tip)
+	if len(got) != 4 {
+		t.Errorf("CoveredCommits over the branch = %v, want 4 commits", got)
+	}
+}
+
+// TestDeltaCommitsMerge checks the delta a branch comparison leads with
+// carries a merge commit with the totals of its own diff against its first
+// parent, not an empty +0 −0.
+func TestDeltaCommitsMerge(t *testing.T) {
+	repo, _, merge1, merge2, _ := mergeScenario(t)
+	// the loaded log is main's, so both merges are delta
+	gitIn(t, repo.Dir, "checkout", "-q", "main")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	delta := repo.DeltaCommits("main", "branch")
+	// the branch's own chain: b3, merge two, b2, merge one, b1
+	if len(delta) != 5 {
+		t.Fatalf("got %d delta commits, want 5", len(delta))
+	}
+	if delta[1].Hash != merge2 || delta[3].Hash != merge1 {
+		t.Errorf("delta order = %v; want merge two second and merge one fourth", delta)
+	}
+	if delta[1].Add != 1 || delta[1].Del != 0 || len(delta[1].Files) != 1 || delta[1].Files[0] != "m4.txt" {
+		t.Errorf("delta merge two = +%d −%d %v, want +1 −0 [m4.txt]", delta[1].Add, delta[1].Del, delta[1].Files)
+	}
+	if delta[3].Add != 2 || delta[3].Del != 0 || len(delta[3].Files) != 2 {
+		t.Errorf("delta merge one = +%d −%d %v, want +2 −0 [m2.txt m3.txt]", delta[3].Add, delta[3].Del, delta[3].Files)
+	}
+}
