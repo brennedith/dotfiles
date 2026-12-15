@@ -1607,14 +1607,14 @@ func TestHandlerSidebarHeadEntry(t *testing.T) {
 		t.Error("HEAD should lead the commits")
 	}
 
-	// the merge stands as a single entry carrying the totals of its own diff
-	// against its first parent: it brought in m.txt (+1)
+	// the merge stands as a single entry carrying the totals of the changes
+	// it made itself: it only auto-merged, so it reads +0 −0
 	mergeEntry := sidebarEntry(body, merge)
 	if mergeEntry == "" {
 		t.Fatal("the merge should carry an entry")
 	}
-	if !strings.Contains(mergeEntry, `data-tip="+1 &minus;0"`) {
-		t.Errorf("the merge should carry its own diff totals: %s", mergeEntry)
+	if !strings.Contains(mergeEntry, `data-tip="+0 &minus;0"`) {
+		t.Errorf("the clean merge should read +0 −0: %s", mergeEntry)
 	}
 	// none of main's commits appear in the sidebar
 	if entry := sidebarEntry(body, mainChange); entry != "" {
@@ -1654,5 +1654,100 @@ func TestHandlerMergeMessages(t *testing.T) {
 	}
 	if strings.Contains(body, `<span class="msg-subj">main change</span>`) {
 		t.Error("the merge's messages should not list what it brought in")
+	}
+}
+
+// TestHandlerCleanMergeReview checks a merge that only auto-merged reviews
+// empty: reached through the From/To pair — the pickers' or the CLI's two
+// revisions — the review opens with no files, and none of the work the merge
+// brought in appears on the page.
+func TestHandlerCleanMergeReview(t *testing.T) {
+	repo, _, merge, mergeParent, _ := mergeScenario(t)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), mergeParent, merge, 500)
+
+	serve := func(rev, rev2 string) string {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev="+rev+"&rev2="+rev2, nil))
+		if rec.Code != 200 {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	// the pair of the merge and its first parent reviews empty in either
+	// order: the merge made no changes of its own, and the m.txt it brought
+	// in from main is reviewed on main, the branch that wrote it
+	for _, pair := range [][2]string{{mergeParent, merge}, {merge, mergeParent}} {
+		body := serve(pair[0], pair[1])
+		if !strings.Contains(body, "No changed files (") {
+			t.Errorf("%s → %s: the review should open empty: %s", pair[0][:7], pair[1][:7], body)
+		}
+		if strings.Contains(body, "m.txt") {
+			t.Errorf("%s → %s: none of the work the merge brought in should appear", pair[0][:7], pair[1][:7])
+		}
+		if strings.Contains(body, "files changed") {
+			t.Errorf("%s → %s: an empty review should carry no stats row", pair[0][:7], pair[1][:7])
+		}
+	}
+}
+
+// TestHandlerMergeReview checks a merge that resolved conflicts reviews the
+// changes it made itself: its resolved file against the first parent, in
+// either picker order, and none of the work it brought in.
+func TestHandlerMergeReview(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "base")
+	mainBranch := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "checkout", "-q", "-b", "feature")
+	writeFile(t, repo, "a.txt", "branch change\n")
+	writeFile(t, repo, "b.txt", "branch\n")
+	commitAll(t, repo, "branch one")
+	gitIn(t, repo.Dir, "checkout", "-q", mainBranch)
+	writeFile(t, repo, "a.txt", "main change\n")
+	writeFile(t, repo, "m.txt", "main\n")
+	commitAll(t, repo, "main one")
+	gitIn(t, repo.Dir, "checkout", "-q", "feature")
+	// a.txt conflicts; the resolution keeps main's line and adds one of the
+	// merge's own
+	cmd := exec.Command("git", "merge", "--no-ff", mainBranch, "-m", "merge main")
+	cmd.Dir = repo.Dir
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the merge should conflict on a.txt: %s", out)
+	}
+	writeFile(t, repo, "a.txt", "main change\nresolved line\n")
+	commitAll(t, repo, "merge resolved")
+	merge := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	mergeParent := gitIn(t, repo.Dir, "rev-parse", "HEAD^")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), mergeParent, merge, 500)
+
+	serve := func(rev, rev2 string) string {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/?rev="+rev+"&rev2="+rev2, nil))
+		if rec.Code != 200 {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+		return rec.Body.String()
+	}
+
+	// the review carries the resolved a.txt against the first parent — its
+	// own change — and not the m.txt the merge brought in, in either order
+	for _, pair := range [][2]string{{mergeParent, merge}, {merge, mergeParent}} {
+		body := serve(pair[0], pair[1])
+		if !strings.Contains(body, `data-copy="a.txt"`) {
+			t.Errorf("%s → %s: the review should carry the resolved a.txt: %s", pair[0][:7], pair[1][:7], body)
+		}
+		if strings.Contains(body, "m.txt") {
+			t.Errorf("%s → %s: the review should not carry the work the merge brought in", pair[0][:7], pair[1][:7])
+		}
+		if n := strings.Count(body, `<h2 id="f`); n != 1 {
+			t.Errorf("%s → %s: the review should carry one file section, got %d", pair[0][:7], pair[1][:7], n)
+		}
 	}
 }

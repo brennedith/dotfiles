@@ -45,11 +45,11 @@ entries.
 The commit lists — the sidebar's, the delta entries a branch comparison
 leads with, the pickers' and the messages above the diff — show the
 branch's own history: the first-parent chain, where each merge commit
-stands as a single entry carrying the +/− totals of its own diff against
-its first parent and the commits a merge brought in are left out. The
-sidebar lists HEAD as its own entry too, after the staged and unstaged
-sides and before the commits, the way the pickers order them; clicking it
-opens HEAD's own changes, the diff of HEAD against its parent.
+stands as a single entry carrying the +/− totals of the changes it made
+itself — empty for a clean merge — and the commits it brought in are left
+out. The sidebar lists HEAD as its own entry too, after the staged and
+unstaged sides and before the commits, the way the pickers order them;
+clicking it opens HEAD's own changes, the diff of HEAD against its parent.
 
 When the repository has a CODEOWNERS file (at the root, in `docs/`, or in
 `.github/`), the stats row gains one chip per owner group: the group, how

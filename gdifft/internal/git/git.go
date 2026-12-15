@@ -34,7 +34,8 @@ type Repo struct {
 }
 
 // Commit is one entry of the loaded log. Add and Del sum the commit's own
-// diff; binary files contribute nothing.
+// changes — for a merge, the changes it made itself, not the work it brought
+// in — so a clean merge reads +0 −0; binary files contribute nothing.
 type Commit struct {
 	Hash    string
 	Parent  string
@@ -207,25 +208,28 @@ func (r *Repo) ContentKey(rev string) string {
 }
 
 // parseLog parses git log output in the commit\x1f header format with
-// numstat rows into commits, newest first. Merge rows carry their own diff's
-// numstat only when the log runs with --first-parent, which both callers
-// do; without it a merge parses as an empty +0 −0.
+// numstat rows into commits, newest first. A merge's rows carry its diff
+// against the first parent, the work it brought in included, so the parse
+// replaces them with the changes the merge made itself.
 func (r *Repo) parseLog(out []byte) []Commit {
 	var commits []Commit
+	var parentSets [][]string
 	var cur *Commit
 	for _, line := range strings.Split(string(out), "\n") {
 		if strings.HasPrefix(line, "commit\x1f") {
 			parts := strings.Split(line, "\x1f")
 			// a merge shows only its first parent; that keeps "one by one" linear
+			parents := strings.Fields(parts[2])
 			parent := r.emptyTree
-			if parts[2] != "" {
-				parent = strings.Split(parts[2], " ")[0]
+			if len(parents) > 0 {
+				parent = parents[0]
 			}
 			commits = append(commits, Commit{
 				Hash: parts[1], Parent: parent,
 				Subject: parts[3],
 				Label:   parts[1][:7] + " " + parts[3],
 			})
+			parentSets = append(parentSets, parents)
 			cur = &commits[len(commits)-1]
 		} else if line != "" && cur != nil {
 			// numstat rows: added, deleted, path; "-" for a binary file
@@ -244,14 +248,110 @@ func (r *Repo) parseLog(out []byte) []Commit {
 			cur.Files = append(cur.Files, parts[2])
 		}
 	}
+	for i := range commits {
+		if len(parentSets[i]) > 1 {
+			mergeOwnStats(&commits[i], parentSets[i])
+		}
+	}
 	return commits
+}
+
+// parentsOf returns a commit's parent hashes, first parent first; nil when
+// the hash does not resolve to a commit or has no parent.
+func parentsOf(hash string) []string {
+	out, err := runGit("rev-parse", hash+"^@")
+	if err != nil {
+		return nil
+	}
+	var parents []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			parents = append(parents, line)
+		}
+	}
+	return parents
+}
+
+// mergeOwnPaths returns the paths a merge changed itself — those whose
+// content differs from every parent's, as a combined diff shows — in the
+// order the first parent's diff lists them. A merge that only auto-merged
+// both sides changed nothing, so it has none.
+func mergeOwnPaths(hash string, parents []string) []string {
+	out, err := runGit("diff", "--name-only", "--no-renames", "-z", parents[0], hash)
+	if err != nil {
+		return nil
+	}
+	var own []string
+	for _, path := range strings.Split(string(out), "\x00") {
+		if path != "" {
+			own = append(own, path)
+		}
+	}
+	for _, parent := range parents[1:] {
+		out, err := runGit("diff", "--name-only", "--no-renames", "-z", parent, hash)
+		if err != nil {
+			return nil
+		}
+		touched := map[string]bool{}
+		for _, path := range strings.Split(string(out), "\x00") {
+			if path != "" {
+				touched[path] = true
+			}
+		}
+		kept := own[:0]
+		for _, path := range own {
+			if touched[path] {
+				kept = append(kept, path)
+			}
+		}
+		own = kept
+		if len(own) == 0 {
+			return nil
+		}
+	}
+	return own
+}
+
+// mergeOwnStats replaces a merge entry's log totals with the changes the
+// merge made itself: its own-changed paths with their line counts against
+// the first parent. The work it brought in belongs to the branch that wrote
+// it, so a clean merge reads +0 −0 with no files.
+func mergeOwnStats(commit *Commit, parents []string) {
+	commit.Files, commit.Add, commit.Del = nil, 0, 0
+	paths := mergeOwnPaths(commit.Hash, parents)
+	if len(paths) == 0 {
+		return
+	}
+	own := map[string]bool{}
+	for _, p := range paths {
+		own[p] = true
+	}
+	out, err := runGit("diff", "--numstat", "--no-renames", parents[0], commit.Hash)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		parts := strings.SplitN(line, "\t", 3)
+		if len(parts) < 3 || !own[parts[2]] {
+			continue
+		}
+		if parts[0] != "-" {
+			n, _ := strconv.Atoi(parts[0])
+			commit.Add += n
+		}
+		if parts[1] != "-" {
+			n, _ := strconv.Atoi(parts[1])
+			commit.Del += n
+		}
+		commit.Files = append(commit.Files, parts[2])
+	}
 }
 
 // LoadCommits reads up to maxCommits commits (-1 = all) of the first-parent
 // chain with their parents, files and line-count sums, newest first,
 // replacing the loaded list. A merge stands as a single entry carrying the
-// sums of its own diff against its first parent; the commits a merge brought
-// in are left out. Content keys carry over by hash, so a reload does not
+// sums of the changes it made itself; the work it brought in is left to the
+// branch that wrote it. Content keys carry over by hash, so a reload does not
 // recompute patch-ids for commits it has already seen.
 func (r *Repo) LoadCommits(maxCommits int) error {
 	args := []string{"log", "--first-parent", "--pretty=format:commit\x1f%H\x1f%P\x1f%s", "--numstat", "--no-renames"}
@@ -335,7 +435,11 @@ func ValidatePositional(arg string) error {
 }
 
 // ChangedFiles lists changed files with their status letter (A/M/D) and line
-// counts. The second result is git's error text, empty on success.
+// counts. The second result is git's error text, empty on success. A pair
+// naming a merge and its first parent lists only the changes the merge made
+// itself — conflict resolutions and edits made during the merge — and not
+// the work it brought in; any other pair lists what differs between its two
+// sides.
 func (r *Repo) ChangedFiles(rev, rev2 string) ([]File, string) {
 	var base []string
 	cached := false
@@ -425,7 +529,46 @@ func (r *Repo) ChangedFiles(rev, rev2 string) ([]File, string) {
 			}
 		}
 	}
+	// a merge paired with its first parent reviews the changes the merge made
+	// itself, so the list keeps only those; the pair still diffs the merge
+	// against the first parent, showing each resolved file as it stands
+	// against the first parent
+	if own, ok := r.mergePairOwnPaths(rev, rev2); ok {
+		ownSet := map[string]bool{}
+		for _, p := range own {
+			ownSet[p] = true
+		}
+		var kept []File
+		for _, f := range files {
+			if ownSet[f.Path] {
+				kept = append(kept, f)
+			}
+		}
+		files = kept
+	}
 	return files, ""
+}
+
+// mergePairOwnPaths returns the paths a merge changed itself when the
+// rev/rev2 pair names a merge and its first parent, in either order; nil
+// and false for any other pair.
+func (r *Repo) mergePairOwnPaths(rev, rev2 string) ([]string, bool) {
+	for _, side := range [][2]string{{rev, rev2}, {rev2, rev}} {
+		merge, ok := r.CommitHashFor(side[0])
+		if !ok {
+			continue
+		}
+		parents := parentsOf(merge)
+		if len(parents) < 2 {
+			continue
+		}
+		other, ok := r.CommitHashFor(side[1])
+		if !ok || other != parents[0] {
+			continue
+		}
+		return mergeOwnPaths(merge, parents), true
+	}
+	return nil, false
 }
 
 // LoadBlobs reads every side's bytes in one git process. Per-file `git show`
@@ -532,8 +675,8 @@ func (r *Repo) CoveredCommits(rev, rev2 string) []string {
 // DeltaCommits returns the commits the rev/rev2 pair covers that the loaded
 // log does not hold — a branch against another branch, say — newest first
 // along the first-parent chain, or nil when every covered commit is loaded
-// or the pair covers nothing. A merge keeps the sums of its own diff against
-// its first parent.
+// or the pair covers nothing. A merge keeps the sums of the changes it made
+// itself, not of the work it brought in.
 func (r *Repo) DeltaCommits(rev, rev2 string) []Commit {
 	covered := r.CoveredCommits(rev, rev2)
 	if len(covered) == 0 {

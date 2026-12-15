@@ -58,13 +58,13 @@ type sidebarItem struct {
 	Done      bool
 	Hash      string // short hash; the pseudo-refs carry none
 	Label     string
-	Add       int // the entry's own diff line sums, shown on hover
+	Add       int // the entry's own change line sums, shown on hover
 	Del       int
 }
 
 // sidebar renders the commit list; clicking a commit diffs it against its
 // parent. Every commit the current diff covers wears the current highlight;
-// a commit greys out once every file in its own diff is reviewed. Commits a
+// a commit greys out once every file it changed is reviewed. Commits a
 // branch comparison covers that the loaded log does not hold lead the list,
 // highlighted; the staged and unstaged pseudo-refs follow — only the sides
 // that hold changed files — matching the picker order, with their done state
@@ -72,8 +72,8 @@ type sidebarItem struct {
 // the pseudo-refs as its own entry, the way the pickers order it: the same
 // mark and done state as the commit it names, opening the diff of HEAD
 // against its parent. The commit entries are the loaded first-parent chain —
-// a merge stands as a single entry carrying its own diff's totals — and the
-// commits a merge brought in are left out.
+// a merge stands as a single entry carrying the totals of the changes it
+// made itself — and the commits a merge brought in are left out.
 func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
 	covered := map[string]bool{}

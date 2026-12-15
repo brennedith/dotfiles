@@ -453,8 +453,8 @@ func mergeScenario(t *testing.T) (repo *Repo, tip, merge1, merge2, mainOnly stri
 // TestLoadCommitsFirstParent checks the loaded log is the branch's
 // first-parent chain: the branch's commits and the merge commits down to the
 // branch point, newest first, with none of the commits the merges brought in
-// between them, and each merge carrying the +/− totals of its own diff
-// against its first parent instead of an empty +0 −0.
+// between them, and each merge reading +0 −0 with no files, the work it
+// brought in left to the branch that wrote it.
 func TestLoadCommitsFirstParent(t *testing.T) {
 	repo, tip, merge1, merge2, mainOnly := mergeScenario(t)
 	if err := repo.LoadCommits(500); err != nil {
@@ -477,20 +477,136 @@ func TestLoadCommitsFirstParent(t *testing.T) {
 	if commits[0].Hash != tip || commits[1].Hash != merge2 || commits[2].Subject != "b2" || commits[3].Hash != merge1 || commits[4].Subject != "b1" || commits[5].Subject != "m1" {
 		t.Errorf("chain = %v, want b3, merge two, b2, merge one, b1, m1", commits)
 	}
-	// the merges carry the totals of their own diff against their first
-	// parent: merge two brings m4 (+1), merge one brings m2 and m3 (+2)
+	// both merges only auto-merged: they made no changes of their own, so
+	// they read +0 −0 with no files — the m2–m4 lines they brought in are
+	// reviewed on main, the branch that wrote them
 	m2 := byHash[merge2]
-	if m2.Add != 1 || m2.Del != 0 || len(m2.Files) != 1 || m2.Files[0] != "m4.txt" {
-		t.Errorf("merge two = +%d −%d %v, want +1 −0 [m4.txt]", m2.Add, m2.Del, m2.Files)
+	if m2.Add != 0 || m2.Del != 0 || len(m2.Files) != 0 {
+		t.Errorf("merge two = +%d −%d %v, want +0 −0 with no files", m2.Add, m2.Del, m2.Files)
 	}
 	m1 := byHash[merge1]
-	if m1.Add != 2 || m1.Del != 0 || len(m1.Files) != 2 {
-		t.Errorf("merge one = +%d −%d %v, want +2 −0 [m2.txt m3.txt]", m1.Add, m1.Del, m1.Files)
+	if m1.Add != 0 || m1.Del != 0 || len(m1.Files) != 0 {
+		t.Errorf("merge one = +%d −%d %v, want +0 −0 with no files", m1.Add, m1.Del, m1.Files)
 	}
 	// a merge's parent stays its first parent, so its diff opens against it
 	b2 := gitIn(t, repo.Dir, "rev-parse", merge2+"^")
 	if m2.Parent != b2 {
 		t.Errorf("merge two parent = %s, want its first parent %s", m2.Parent[:7], b2[:7])
+	}
+}
+
+// conflictScenario builds a repo whose branch merged main in with a conflict:
+// both sides changed a.txt, main added m.txt and the branch b.txt, and the
+// merge resolved a.txt by keeping main's line and adding one of its own. It
+// returns the merge commit, its first parent (the branch's commit) and its
+// second parent (main's commit).
+func conflictScenario(t *testing.T) (repo *Repo, merge, parent1, parent2 string) {
+	t.Helper()
+	repo = chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "base")
+	main := gitIn(t, repo.Dir, "branch", "--show-current")
+	gitIn(t, repo.Dir, "checkout", "-q", "-b", "branch")
+	writeFile(t, repo, "a.txt", "branch change\n")
+	writeFile(t, repo, "b.txt", "branch\n")
+	commitAll(t, repo, "branch one")
+	gitIn(t, repo.Dir, "checkout", "-q", main)
+	writeFile(t, repo, "a.txt", "main change\n")
+	writeFile(t, repo, "m.txt", "main\n")
+	commitAll(t, repo, "main one")
+	gitIn(t, repo.Dir, "checkout", "-q", "branch")
+	// a.txt conflicts; the resolution keeps main's line and adds one of the
+	// merge's own
+	cmd := exec.Command("git", "merge", "--no-ff", main, "-m", "merge main")
+	cmd.Dir = repo.Dir
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("the merge should conflict on a.txt: %s", out)
+	}
+	writeFile(t, repo, "a.txt", "main change\nresolved line\n")
+	commitAll(t, repo, "merge resolved")
+	merge = gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	parent1 = gitIn(t, repo.Dir, "rev-parse", "HEAD^")
+	parent2 = gitIn(t, repo.Dir, "rev-parse", "HEAD^2")
+	return repo, merge, parent1, parent2
+}
+
+// TestMergePairDiff checks the rule keys off the diff pair: the pair of a
+// merge and its first parent, in either order, carries the changes the merge
+// made itself — its resolved files against the first parent — and not the
+// work it brought in, while any other pair still shows what differs between
+// its two sides. The merge's loaded entry carries the same totals.
+func TestMergePairDiff(t *testing.T) {
+	repo, merge, parent1, parent2 := conflictScenario(t)
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	// the branch's chain: the merge, branch one, base — none of main's
+	// commits, which the merge brought in
+	commits := repo.Commits()
+	if len(commits) != 3 || commits[0].Hash != merge || commits[0].Subject != "merge resolved" {
+		t.Fatalf("chain = %+v, want the merge leading", commits)
+	}
+	// the merge's entry carries its own change: a.txt resolved against the
+	// first parent, +2 −1; the m.txt it brought in is not its own
+	m := commits[0]
+	if m.Add != 2 || m.Del != 1 || len(m.Files) != 1 || m.Files[0] != "a.txt" {
+		t.Errorf("merge = +%d −%d %v, want +2 −1 [a.txt]", m.Add, m.Del, m.Files)
+	}
+	// the pair of the merge and its first parent reviews the merge's own
+	// change in either order: a.txt against the first parent, and none of
+	// the m.txt it brought in
+	for _, pair := range [][2]string{{parent1, merge}, {merge, parent1}} {
+		files, errMsg := repo.ChangedFiles(pair[0], pair[1])
+		if errMsg != "" {
+			t.Fatal(errMsg)
+		}
+		if len(files) != 1 || files[0].Path != "a.txt" || files[0].Status != "M" {
+			t.Errorf("ChangedFiles(%s, %s) = %v, want a.txt alone", pair[0][:7], pair[1][:7], files)
+		}
+	}
+	// the counts follow the pair's direction: the merge against its first
+	// parent reads +2 −1, the reversed pair the same change the other way
+	if files, errMsg := repo.ChangedFiles(parent1, merge); errMsg != "" {
+		t.Fatal(errMsg)
+	} else if f := files[0]; f.Added == nil || *f.Added != 2 || f.Deleted == nil || *f.Deleted != 1 {
+		t.Errorf("a.txt against the first parent = %+v, want +2 −1", f)
+	}
+	if files, errMsg := repo.ChangedFiles(merge, parent1); errMsg != "" {
+		t.Fatal(errMsg)
+	} else if f := files[0]; f.Added == nil || *f.Added != 1 || f.Deleted == nil || *f.Deleted != 2 {
+		t.Errorf("the reversed pair's a.txt = %+v, want +1 −2", f)
+	}
+	// any other pair still shows what differs between its two sides: the
+	// merge against main's commit carries a.txt's resolution and the b.txt
+	// the branch wrote, and not main's m.txt, which both sides hold alike
+	files, errMsg := repo.ChangedFiles(parent2, merge)
+	if errMsg != "" {
+		t.Fatal(errMsg)
+	}
+	byPath := map[string]File{}
+	for _, f := range files {
+		byPath[f.Path] = f
+	}
+	if len(files) != 2 || byPath["a.txt"].Added == nil || *byPath["a.txt"].Added != 1 || byPath["b.txt"].Status != "A" {
+		t.Errorf("ChangedFiles(main one, merge) = %v, want a.txt +1 −0 and b.txt added", files)
+	}
+}
+
+// TestCleanMergePairEmpty checks a merge that only auto-merged reviews
+// empty: the pair of it and its first parent carries no files in either
+// order, with none of the work it brought in — that is reviewed on the
+// branch that wrote it.
+func TestCleanMergePairEmpty(t *testing.T) {
+	repo, _, merge1, _, _ := mergeScenario(t)
+	parent := gitIn(t, repo.Dir, "rev-parse", merge1+"^")
+	for _, pair := range [][2]string{{parent, merge1}, {merge1, parent}} {
+		files, errMsg := repo.ChangedFiles(pair[0], pair[1])
+		if errMsg != "" {
+			t.Fatal(errMsg)
+		}
+		if len(files) != 0 {
+			t.Errorf("ChangedFiles(%s, %s) = %v, want no files", pair[0][:7], pair[1][:7], files)
+		}
 	}
 }
 
@@ -521,8 +637,8 @@ func TestCoveredCommitsMerge(t *testing.T) {
 }
 
 // TestDeltaCommitsMerge checks the delta a branch comparison leads with
-// carries a merge commit with the totals of its own diff against its first
-// parent, not an empty +0 −0.
+// carries a merge commit with the totals of the changes it made itself: both
+// merges only auto-merged, so they read +0 −0 with no files.
 func TestDeltaCommitsMerge(t *testing.T) {
 	repo, _, merge1, merge2, _ := mergeScenario(t)
 	// the loaded log is main's, so both merges are delta
@@ -538,10 +654,10 @@ func TestDeltaCommitsMerge(t *testing.T) {
 	if delta[1].Hash != merge2 || delta[3].Hash != merge1 {
 		t.Errorf("delta order = %v; want merge two second and merge one fourth", delta)
 	}
-	if delta[1].Add != 1 || delta[1].Del != 0 || len(delta[1].Files) != 1 || delta[1].Files[0] != "m4.txt" {
-		t.Errorf("delta merge two = +%d −%d %v, want +1 −0 [m4.txt]", delta[1].Add, delta[1].Del, delta[1].Files)
+	if delta[1].Add != 0 || delta[1].Del != 0 || len(delta[1].Files) != 0 {
+		t.Errorf("delta merge two = +%d −%d %v, want +0 −0 with no files", delta[1].Add, delta[1].Del, delta[1].Files)
 	}
-	if delta[3].Add != 2 || delta[3].Del != 0 || len(delta[3].Files) != 2 {
-		t.Errorf("delta merge one = +%d −%d %v, want +2 −0 [m2.txt m3.txt]", delta[3].Add, delta[3].Del, delta[3].Files)
+	if delta[3].Add != 0 || delta[3].Del != 0 || len(delta[3].Files) != 0 {
+		t.Errorf("delta merge one = +%d −%d %v, want +0 −0 with no files", delta[3].Add, delta[3].Del, delta[3].Files)
 	}
 }
