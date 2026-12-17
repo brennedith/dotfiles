@@ -67,6 +67,7 @@ changes that and `-commits -1` shows the chain's total history.
 ## Build
 
     cd gdifft && go build ./cmd/gdifft
+    cd gdifft && make install   # builds and installs to ~/bin/gdifft
 
 ## Test
 
