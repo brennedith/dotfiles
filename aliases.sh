@@ -29,6 +29,7 @@ alias gspush="git stash push -u -m"
 alias gspop="git stash pop"
 alias gundo="git reset HEAD~1"
 alias gdiscard="git reset --hard"
+alias gco="git checkout"
 alias gcb="git checkout -b"
 alias ga="git add"
 alias gcm="git commit -m"
@@ -38,6 +39,24 @@ function gmain() {
   if [ $? -ne 0 ]; then
     git checkout master
   fi
+}
+function gnew() {
+  if [ -z "${1:-}" ]; then
+    echo "usage: gnew <branch>" >&2
+    return 1
+  fi
+  if [ -n "$(git status --porcelain)" ]; then
+    echo "gnew: tree is dirty" >&2
+    return 1
+  fi
+  git fetch origin
+  local base="main"
+  if ! git rev-parse --verify --quiet origin/main >/dev/null; then
+    base="master"
+  fi
+  git checkout "$base" || return 1
+  git reset --hard "origin/$base" || return 1
+  git checkout -b "$1"
 }
 function gpush() {
   git push --no-verify
@@ -69,6 +88,14 @@ function gpurge() {
 function grebase() {
   git fetch origin
   git rebase main || git rebase master
+}
+function gresync() {
+  git fetch origin
+  if git rev-parse --verify --quiet origin/main >/dev/null; then
+    git rebase origin/main
+  else
+    git rebase origin/master
+  fi
 }
 function gac() {
   git add .
