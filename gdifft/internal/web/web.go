@@ -50,7 +50,7 @@ type App struct {
 
 // New builds the app. maxCommits is the -commits cap, reapplied every time
 // the page handler reloads the commit list. The refs list feeds the page's
-// From/To pickers: the pseudo-refs whose side holds changed files, HEAD, the
+// From/To pickers: the pseudo-refs whose side holds changed files, the
 // loaded commits, the local branches, then any CLI-passed side not already
 // in the list.
 func New(repo *git.Repo, store *review.Store, defaultRev, defaultRev2 string, maxCommits int) *App {
@@ -85,9 +85,9 @@ func (a *App) sideHasFiles(value string) bool {
 }
 
 // buildRefs lists the picker entries: the pseudo-refs whose side holds
-// changed files, then HEAD, the commits newest first, the local branches,
-// and any CLI-passed refs the list does not already carry. The branch list
-// refreshes on every reload like the commit list. Callers hold a.mu.
+// changed files, then the commits newest first, the local branches, and any
+// CLI-passed refs the list does not already carry. The branch list refreshes
+// on every reload like the commit list. Callers hold a.mu.
 func (a *App) buildRefs() []Ref {
 	var entries []Ref
 	for _, ps := range pseudoRefSides {
@@ -95,7 +95,6 @@ func (a *App) buildRefs() []Ref {
 			entries = append(entries, ps)
 		}
 	}
-	entries = append(entries, Ref{"HEAD", "HEAD"})
 	for _, c := range a.repo.Commits() {
 		entries = append(entries, Ref{c.Hash, c.Label})
 	}
@@ -142,7 +141,8 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		th, _ := ansi.Lookup(themeName)
-		blobs := a.repo.LoadBlobs(rev, rev2, []string{path})
+		base := a.repo.DiffBase(rev, rev2)
+		blobs := a.repo.LoadBlobs(base, rev2, []string{path})
 		tmpdir, err := os.MkdirTemp("", "difft")
 		if err != nil {
 			w.WriteHeader(500)
@@ -150,7 +150,7 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer os.RemoveAll(tmpdir)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write([]byte(renderWrap(rev, rev2, path, 0, blobs, th, width, context, syntaxHighlight, display, tmpdir)))
+		w.Write([]byte(renderWrap(base, rev2, path, 0, blobs, th, width, context, syntaxHighlight, display, tmpdir)))
 		return
 	}
 
@@ -222,8 +222,12 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	a.refs = a.buildRefs()
 
+	// a pair that runs forward reviews history inclusively: the diff bases
+	// at the from commit's parent, while the pickers keep the refs picked
+	// and the page names them
+	base := a.repo.DiffBase(rev, rev2)
 	title := "difftastic — " + refLabel(rev) + " vs " + refLabel(rev2)
-	files, ferr := a.repo.ChangedFiles(rev, rev2)
+	files, ferr := a.repo.ChangedFiles(base, rev2)
 	seen := a.store.Reviewed(a.repo.ContentKey(rev2))
 	reviewed := 0
 	pendingAdd, pendingDel := 0, 0
@@ -262,14 +266,14 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		SyntaxOpts:  template.HTML(options(syntaxOpts, syntaxHighlight)),
 		DisplayOpts: template.HTML(options(displayOpts, display)),
 		Sidebar:     template.HTML(a.sidebar(rev, rev2, width, context, themeName, syntaxHighlight, display)),
-		Msgs:        template.HTML(a.messagesHTML(rev, rev2)),
+		Msgs:        template.HTML(a.messagesHTML(base, rev2)),
 		FileCount:   len(files),
 		Reviewed:    reviewed,
 		PendingAdd:  pendingAdd,
 		PendingDel:  pendingDel,
 		CommitCount: len(a.repo.Commits()),
 		FileTree:    template.HTML(a.fileTree(files, rev2)),
-		Body:        template.HTML(a.renderBody(rev, rev2, width, context, themeName, syntaxHighlight, display, files, ferr, r.URL.RequestURI())),
+		Body:        template.HTML(a.renderBody(rev, rev2, base, width, context, themeName, syntaxHighlight, display, files, ferr, r.URL.RequestURI())),
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(render("page.html", data)))

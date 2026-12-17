@@ -268,57 +268,56 @@ func TestNewRefs(t *testing.T) {
 	commits := repo.Commits()
 	branch := gitIn(t, repo.Dir, "branch", "--show-current")
 
-	// a clean worktree holds neither side: HEAD leads, then the commits
-	// newest first, then the branches
+	// a clean worktree holds neither side: the commits lead, newest first,
+	// then the branches
 	app := New(repo, nil, "HEAD", "worktree", 500)
-	if len(app.refs) != 4 {
-		t.Fatalf("got %d entries, want 4", len(app.refs))
+	if len(app.refs) != 3 {
+		t.Fatalf("got %d entries, want 3", len(app.refs))
 	}
-	if app.refs[0] != (Ref{"HEAD", "HEAD"}) {
+	if app.refs[0].Value != commits[0].Hash {
 		t.Errorf("entry 0 = %+v", app.refs[0])
 	}
-	if app.refs[1].Value != commits[0].Hash {
+	if app.refs[1].Value != commits[1].Hash {
 		t.Errorf("entry 1 = %+v", app.refs[1])
 	}
-	if app.refs[2].Value != commits[1].Hash {
-		t.Errorf("entry 2 = %+v", app.refs[2])
+	if app.refs[2] != (Ref{branch, branch}) {
+		t.Errorf("entry 2 = %+v, want the local branch %+v", app.refs[2], Ref{branch, branch})
 	}
-	if app.refs[3] != (Ref{branch, branch}) {
-		t.Errorf("entry 3 = %+v, want the local branch %+v", app.refs[3], Ref{branch, branch})
+	for _, r := range app.refs {
+		if r.Value == "HEAD" {
+			t.Error("HEAD should not be a picker entry")
+		}
 	}
 
-	// a staged file lists staged ahead of HEAD, and no unstaged entry while
-	// the worktree matches the index
+	// a staged file lists staged ahead of the commits, and no unstaged entry
+	// while the worktree matches the index
 	writeFile(t, repo, "a.txt", "one\ntwo\n")
 	gitIn(t, repo.Dir, "add", "a.txt")
 	app = New(repo, nil, "HEAD", "worktree", 500)
-	if len(app.refs) != 5 {
-		t.Fatalf("got %d entries, want 5", len(app.refs))
+	if len(app.refs) != 4 {
+		t.Fatalf("got %d entries, want 4", len(app.refs))
 	}
 	if app.refs[0] != (Ref{"index", "staged"}) {
 		t.Errorf("entry 0 = %+v", app.refs[0])
 	}
-	if app.refs[1] != (Ref{"HEAD", "HEAD"}) {
+	if app.refs[1].Value != commits[0].Hash {
 		t.Errorf("entry 1 = %+v", app.refs[1])
 	}
 
 	// the worktree change brings unstaged in behind staged
 	writeFile(t, repo, "a.txt", "one\ntwo\nthree\n")
 	app = New(repo, nil, "HEAD", "worktree", 500)
-	if len(app.refs) != 6 {
-		t.Fatalf("got %d entries, want 6", len(app.refs))
+	if len(app.refs) != 5 {
+		t.Fatalf("got %d entries, want 5", len(app.refs))
 	}
 	if app.refs[0] != (Ref{"index", "staged"}) || app.refs[1] != (Ref{"worktree", "unstaged"}) {
 		t.Errorf("entries 0-1 = %+v %+v, want staged then unstaged", app.refs[0], app.refs[1])
 	}
-	if app.refs[2] != (Ref{"HEAD", "HEAD"}) {
+	if app.refs[2].Value != commits[0].Hash {
 		t.Errorf("entry 2 = %+v", app.refs[2])
 	}
-	if app.refs[3].Value != commits[0].Hash {
-		t.Errorf("entry 3 = %+v", app.refs[3])
-	}
-	if app.refs[5] != (Ref{branch, branch}) {
-		t.Errorf("entry 5 = %+v, want the local branch %+v", app.refs[5], Ref{branch, branch})
+	if app.refs[4] != (Ref{branch, branch}) {
+		t.Errorf("entry 4 = %+v, want the local branch %+v", app.refs[4], Ref{branch, branch})
 	}
 
 	// a CLI-passed ref outside the commit window stays visible in the pickers
@@ -647,9 +646,9 @@ func TestHandlerEmptySide(t *testing.T) {
 }
 
 // TestHandlerSidebarCoveredCommits checks the commit list marks every commit
-// the current diff covers: a range view highlights all commits between the
-// two sides, a reversed pair highlights the rev side, and a pseudo-ref view
-// marks only the current entry.
+// the current diff covers: a range view reviews inclusively and highlights
+// both endpoints and the commits between, a reversed pair highlights the rev
+// side, and a pseudo-ref view marks only the current entry.
 func TestHandlerSidebarCoveredCommits(t *testing.T) {
 	repo := chdirRepo(t)
 	var hashes []string
@@ -672,20 +671,16 @@ func TestHandlerSidebarCoveredCommits(t *testing.T) {
 		return strings.Contains(sidebarEntry(body, commit), `class="commit cur`)
 	}
 
-	// HEAD~2..HEAD covers the two newest commits; the oldest stays plain
+	// HEAD~2..HEAD reviews inclusively: all three commits are covered and
+	// marked, the from commit (the oldest) included
 	body := serve("?rev=HEAD~2&rev2=HEAD")
-	for _, h := range hashes[1:] {
+	for _, h := range hashes {
 		if !isCur(body, h) {
-			t.Errorf("commit %s is covered by the range but unmarked", h[:7])
+			t.Errorf("commit %s is covered by the inclusive range but unmarked", h[:7])
 		}
 	}
-	if isCur(body, hashes[0]) {
-		t.Errorf("the oldest commit lies outside the range but is marked")
-	}
-	// the two covered commits plus the HEAD entry, which shares the mark of
-	// the commit it names
 	if n := strings.Count(body, `class="commit cur`); n != 3 {
-		t.Errorf("the range view should mark 3 entries, got %d", n)
+		t.Errorf("the inclusive range should mark 3 entries, got %d", n)
 	}
 
 	// a reversed pair highlights the rev side, not the rev2 side
@@ -706,6 +701,83 @@ func TestHandlerSidebarCoveredCommits(t *testing.T) {
 	}
 	if n := strings.Count(body, `class="commit cur`); n != 1 {
 		t.Errorf("the pseudo-ref view should mark 1 entry, got %d", n)
+	}
+}
+
+// TestHandlerInclusivePair checks a from/to pair of commits reviews history
+// inclusively: the older commit picked as from has its own changes in the
+// diff, both endpoints are marked, the messages name the from commit, and the
+// page still names and the pickers still carry the refs picked.
+func TestHandlerInclusivePair(t *testing.T) {
+	repo := chdirRepo(t)
+	writeFile(t, repo, "a.txt", "one\n")
+	commitAll(t, repo, "add a")
+	first := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "b.txt", "two\n")
+	commitAll(t, repo, "add b")
+	second := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	writeFile(t, repo, "c.txt", "three\n")
+	commitAll(t, repo, "add c")
+	third := gitIn(t, repo.Dir, "rev-parse", "HEAD")
+	if err := repo.LoadCommits(500); err != nil {
+		t.Fatal(err)
+	}
+	app := New(repo, review.Open(gitDir(t)), "HEAD", "HEAD", 500)
+
+	serve := func(query string) string {
+		rec := httptest.NewRecorder()
+		app.ServeHTTP(rec, httptest.NewRequest("GET", "/"+query, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s: status = %d, want 200", query, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	isCur := func(body, commit string) bool {
+		return strings.Contains(sidebarEntry(body, commit), `class="commit cur`)
+	}
+
+	// from the first commit to the tip: the first commit's parent is the
+	// empty tree, so the diff carries all three files and all three commits
+	// are marked
+	body := serve("?rev=" + first + "&rev2=" + third)
+	for _, want := range []string{"a.txt", "b.txt", "c.txt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the inclusive diff should show %s", want)
+		}
+	}
+	for _, h := range []string{first, second, third} {
+		if !isCur(body, h) {
+			t.Errorf("commit %s joins the inclusive review but is unmarked", h[:7])
+		}
+	}
+	// the page still names the refs picked and the pickers still carry them
+	if !strings.Contains(body, "difftastic — "+first[:7]+" vs "+third[:7]) {
+		t.Error("the page should name the picked refs")
+	}
+	for _, h := range []string{first, third} {
+		if n := strings.Count(body, `data-value="`+h+`"`); n != 2 {
+			t.Errorf("the pickers should carry %s on both sides, got %d", h[:7], n)
+		}
+	}
+
+	// from the middle commit to the tip: the diff carries the two newer
+	// commits' files, both endpoints are marked, the oldest stays out, and
+	// the messages name the from commit
+	body = serve("?rev=" + second + "&rev2=" + third)
+	if !strings.Contains(body, "b.txt") || !strings.Contains(body, "c.txt") {
+		t.Error("the inclusive diff should show the from commit's files")
+	}
+	if !isCur(body, second) || !isCur(body, third) {
+		t.Error("both endpoints should be marked")
+	}
+	if isCur(body, first) {
+		t.Error("the oldest commit lies outside the review and should not be marked")
+	}
+	if !strings.Contains(body, `<span class="msg-subj">add b</span>`) {
+		t.Error("the messages should name the from commit")
+	}
+	if strings.Contains(body, `<span class="msg-subj">add a</span>`) {
+		t.Error("the messages should not reach past the from commit")
 	}
 }
 
@@ -1379,7 +1451,7 @@ func TestHandlerCommitListRefreshed(t *testing.T) {
 
 // TestHandlerDefaultsHEADHEAD serves the page with no query params: both
 // sides open at HEAD, the empty state names HEAD on both, and both pickers
-// carry HEAD as their current value and entry.
+// carry HEAD as their current value — HEAD is no longer an entry in either.
 func TestHandlerDefaultsHEADHEAD(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\n")
@@ -1404,15 +1476,19 @@ func TestHandlerDefaultsHEADHEAD(t *testing.T) {
 	if n := strings.Count(body, `name="rev2" value="HEAD"`); n != 1 {
 		t.Errorf("the to side should carry HEAD, got %d", n)
 	}
-	if n := strings.Count(body, `data-value="HEAD"`); n != 2 {
-		t.Errorf("HEAD should be an entry in both pickers, got %d", n)
+	if n := strings.Count(body, `data-value="HEAD"`); n != 0 {
+		t.Errorf("HEAD should not be an entry in either picker, got %d", n)
+	}
+	if entry := sidebarEntry(body, "HEAD"); entry != "" {
+		t.Errorf("HEAD should not be a commit-list entry: %s", entry)
 	}
 }
 
 // TestHandlerBranchCompare compares the default branch against a feature
 // branch holding commits the loaded log does not: those commits lead the
-// commit list, newest first, highlighted and clickable one at a time, with
-// the reviewed state honoured and the branch selectable in both pickers.
+// commit list, newest first, highlighted and clickable to review a commit
+// inclusively with its parent, with the reviewed state honoured and the
+// branch selectable in both pickers.
 func TestHandlerBranchCompare(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\n")
@@ -1453,7 +1529,7 @@ func TestHandlerBranchCompare(t *testing.T) {
 	if strings.Index(body, f1) >= strings.Index(body, `data-commit="worktree"`) {
 		t.Error("the delta should sit above the unstaged entry")
 	}
-	// highlighted and clickable one commit at a time
+	// highlighted and clickable
 	if !strings.Contains(f2, `class="commit cur done"`) {
 		t.Errorf("the reviewed branch commit should be current and done: %s", f2)
 	}
@@ -1461,14 +1537,15 @@ func TestHandlerBranchCompare(t *testing.T) {
 		t.Errorf("the pending branch commit should be current: %s", f1)
 	}
 	if !strings.Contains(f2, `href="/?rev=`+feat1+`&rev2=`+feat2+`&`) {
-		t.Errorf("the entry should diff the commit against its parent: %s", f2)
+		t.Errorf("the entry should review the commit inclusively with its parent: %s", f2)
 	}
 	if !strings.Contains(f2, `data-tip="+1 &minus;0"`) {
 		t.Errorf("the entry should carry its own diff totals: %s", f2)
 	}
-	// the loaded log keeps its place: base stays listed and unmarked
-	if baseEntry := sidebarEntry(body, base); baseEntry == "" || strings.Contains(baseEntry, "cur") {
-		t.Errorf("the base commit should stay plain in the log: %s", baseEntry)
+	// the inclusive pair reaches back to the from side: base is the older
+	// commit the review starts from, so it is listed and marked current
+	if baseEntry := sidebarEntry(body, base); baseEntry == "" || !strings.Contains(baseEntry, "cur") {
+		t.Errorf("the base commit should be the marked from side of the review: %s", baseEntry)
 	}
 	// the branch is selectable in both pickers
 	if n := strings.Count(body, `data-value="feature"`); n != 2 {
@@ -1563,15 +1640,16 @@ func mergeScenario(t *testing.T) (repo *git.Repo, tip, merge, mergeParent, mainC
 	return repo, tip, merge, mergeParent, mainChange
 }
 
-// TestHandlerSidebarHeadEntry checks the sidebar lists HEAD as its own entry
-// after the pseudo-refs and before the commits, opening the diff of HEAD
-// against its parent, and that the commit list is the first-parent chain: the
-// merge stands as a single entry carrying its own totals, none of main's
-// commits appear, and the pickers offer the same chain.
-func TestHandlerSidebarHeadEntry(t *testing.T) {
+// TestHandlerSidebarHeadCommitEntry checks the sidebar carries no standalone
+// HEAD entry — the head commit's own entry is the HEAD side, marked current
+// in the HEAD vs HEAD view and reviewing HEAD inclusively with its parent —
+// and that the commit list is the first-parent chain: the merge stands as a
+// single entry carrying its own totals, none of main's commits appear, and
+// the pickers offer the same chain without HEAD.
+func TestHandlerSidebarHeadCommitEntry(t *testing.T) {
 	repo, tip, merge, _, mainChange := mergeScenario(t)
-	// an unstaged change gives the sidebar its unstaged entry, so HEAD can be
-	// seen to sit after the pseudo-refs
+	// an unstaged change gives the sidebar its unstaged entry, so the head
+	// commit can be seen to sit after the pseudo-refs
 	writeFile(t, repo, "a.txt", "one\ndirty\n")
 	if err := repo.LoadCommits(500); err != nil {
 		t.Fatal(err)
@@ -1585,26 +1663,29 @@ func TestHandlerSidebarHeadEntry(t *testing.T) {
 	}
 	body := rec.Body.String()
 
-	// the sidebar carries HEAD as its own entry
-	head := sidebarEntry(body, "HEAD")
-	if head == "" {
-		t.Fatal("the sidebar should carry a HEAD entry")
+	// the sidebar carries no standalone HEAD entry
+	if entry := sidebarEntry(body, "HEAD"); entry != "" {
+		t.Errorf("the sidebar should carry no HEAD entry: %s", entry)
 	}
-	// HEAD opens the diff of HEAD against its parent, the merge
-	if !strings.Contains(head, `href="/?rev=`+merge+`&rev2=HEAD&`) {
-		t.Errorf("HEAD should open the diff of HEAD against its parent: %s", head)
+	// the head commit's entry is the HEAD side: it reviews HEAD inclusively
+	// with its parent, the merge, and wears the current mark
+	tipEntry := sidebarEntry(body, tip)
+	if tipEntry == "" {
+		t.Fatal("the head commit should carry an entry")
 	}
-	// HEAD sits after the unstaged pseudo-ref and leads the commits
+	if !strings.Contains(tipEntry, `href="/?rev=`+merge+`&rev2=`+tip+`&`) {
+		t.Errorf("the head commit should review HEAD inclusively with its parent: %s", tipEntry)
+	}
+	if !strings.Contains(tipEntry, `class="commit cur`) {
+		t.Errorf("the head commit should be the current side: %s", tipEntry)
+	}
+	// it sits after the unstaged pseudo-ref
 	unstaged := sidebarEntry(body, "worktree")
 	if unstaged == "" {
 		t.Fatal("the dirty worktree should carry an unstaged entry")
 	}
-	if strings.Index(body, unstaged) > strings.Index(body, head) {
-		t.Error("HEAD should sit after the pseudo-refs")
-	}
-	tipEntry := sidebarEntry(body, tip)
-	if tipEntry == "" || strings.Index(body, head) > strings.Index(body, tipEntry) {
-		t.Error("HEAD should lead the commits")
+	if strings.Index(body, unstaged) > strings.Index(body, tipEntry) {
+		t.Error("the head commit should sit after the pseudo-refs")
 	}
 
 	// the merge stands as a single entry carrying the totals of the changes
@@ -1620,19 +1701,22 @@ func TestHandlerSidebarHeadEntry(t *testing.T) {
 	if entry := sidebarEntry(body, mainChange); entry != "" {
 		t.Errorf("main's commit should not appear in the sidebar: %s", entry)
 	}
-	// the pickers offer the same chain: HEAD and the commits, not main's
+	// the pickers offer the same chain: the commits, not main's, and no HEAD
 	for _, want := range []string{tip, merge} {
 		if n := strings.Count(body, `data-value="`+want+`"`); n != 2 {
 			t.Errorf("picker should carry %s on both sides, got %d", want[:7], n)
 		}
+	}
+	if strings.Contains(body, `data-value="HEAD"`) {
+		t.Error("HEAD should not be a picker entry")
 	}
 	if strings.Contains(body, `data-value="`+mainChange+`"`) {
 		t.Error("main's commit should not appear in the pickers")
 	}
 }
 
-// TestHandlerMergeMessages checks the messages above a merge's own diff list
-// the merge alone, not the commits it brought in.
+// TestHandlerMergeMessages checks the messages above a merge's inclusive
+// diff list the merge and its from side, not the commits it brought in.
 func TestHandlerMergeMessages(t *testing.T) {
 	repo, _, merge, mergeParent, _ := mergeScenario(t)
 	if err := repo.LoadCommits(500); err != nil {
@@ -1646,21 +1730,27 @@ func TestHandlerMergeMessages(t *testing.T) {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
 	body := rec.Body.String()
-	if n := strings.Count(body, `<details class="msg-card"`); n != 1 {
-		t.Errorf("the merge's view should carry one message card, got %d", n)
+	// the inclusive pair lists the merge and the commit below it, the from
+	// side, and none of the work the merge brought in
+	if n := strings.Count(body, `<details class="msg-card"`); n != 2 {
+		t.Errorf("the merge's view should carry two message cards, got %d", n)
 	}
 	if !strings.Contains(body, `<span class="msg-subj">merge main</span>`) {
 		t.Error("the message card should be the merge's")
+	}
+	if !strings.Contains(body, `<span class="msg-subj">feat one</span>`) {
+		t.Error("the message card should be the from side's")
 	}
 	if strings.Contains(body, `<span class="msg-subj">main change</span>`) {
 		t.Error("the merge's messages should not list what it brought in")
 	}
 }
 
-// TestHandlerCleanMergeReview checks a merge that only auto-merged reviews
-// empty: reached through the From/To pair — the pickers' or the CLI's two
-// revisions — the review opens with no files, and none of the work the merge
-// brought in appears on the page.
+// TestHandlerCleanMergeReview checks a merge that only auto-merged: the
+// reversed pair — the merge as the from side — reviews the changes the merge
+// made itself, which is none, so it opens empty; the forward pair reviews
+// inclusively, diffing from the from commit's parent, so it carries the
+// commits the merge sits on and the work the merge brought in.
 func TestHandlerCleanMergeReview(t *testing.T) {
 	repo, _, merge, mergeParent, _ := mergeScenario(t)
 	if err := repo.LoadCommits(500); err != nil {
@@ -1677,26 +1767,35 @@ func TestHandlerCleanMergeReview(t *testing.T) {
 		return rec.Body.String()
 	}
 
-	// the pair of the merge and its first parent reviews empty in either
-	// order: the merge made no changes of its own, and the m.txt it brought
-	// in from main is reviewed on main, the branch that wrote it
-	for _, pair := range [][2]string{{mergeParent, merge}, {merge, mergeParent}} {
-		body := serve(pair[0], pair[1])
-		if !strings.Contains(body, "No changed files (") {
-			t.Errorf("%s → %s: the review should open empty: %s", pair[0][:7], pair[1][:7], body)
-		}
-		if strings.Contains(body, "m.txt") {
-			t.Errorf("%s → %s: none of the work the merge brought in should appear", pair[0][:7], pair[1][:7])
-		}
-		if strings.Contains(body, "files changed") {
-			t.Errorf("%s → %s: an empty review should carry no stats row", pair[0][:7], pair[1][:7])
+	// the reversed pair reviews the merge's own changes: it only auto-merged,
+	// so the review opens empty and none of the work it brought in appears
+	body := serve(merge, mergeParent)
+	if !strings.Contains(body, "No changed files (") {
+		t.Errorf("the reversed pair should open empty: %s", body)
+	}
+	if strings.Contains(body, "m.txt") {
+		t.Error("none of the work the merge brought in should appear")
+	}
+	if strings.Contains(body, "files changed") {
+		t.Error("an empty review should carry no stats row")
+	}
+
+	// the forward pair reviews inclusively: it diffs from the from commit's
+	// parent, so it carries b.txt the from side wrote and the m.txt the merge
+	// brought in — what differs between the two sides
+	body = serve(mergeParent, merge)
+	for _, want := range []string{"b.txt", "m.txt"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the inclusive pair should carry %s: %s", want, body)
 		}
 	}
 }
 
-// TestHandlerMergeReview checks a merge that resolved conflicts reviews the
-// changes it made itself: its resolved file against the first parent, in
-// either picker order, and none of the work it brought in.
+// TestHandlerMergeReview checks a merge that resolved conflicts: the
+// reversed pair — the merge as the from side — reviews the changes the merge
+// made itself, the resolved file against the first parent, and none of the
+// work it brought in; the forward pair reviews inclusively, diffing from the
+// from commit's parent, so it carries what differs between the two sides.
 func TestHandlerMergeReview(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\n")
@@ -1736,18 +1835,29 @@ func TestHandlerMergeReview(t *testing.T) {
 		return rec.Body.String()
 	}
 
-	// the review carries the resolved a.txt against the first parent — its
-	// own change — and not the m.txt the merge brought in, in either order
-	for _, pair := range [][2]string{{mergeParent, merge}, {merge, mergeParent}} {
-		body := serve(pair[0], pair[1])
-		if !strings.Contains(body, `data-copy="a.txt"`) {
-			t.Errorf("%s → %s: the review should carry the resolved a.txt: %s", pair[0][:7], pair[1][:7], body)
+	// the reversed pair reviews the merge's own change: the resolved a.txt
+	// against the first parent, and none of the m.txt it brought in
+	body := serve(merge, mergeParent)
+	if !strings.Contains(body, `data-copy="a.txt"`) {
+		t.Errorf("the review should carry the resolved a.txt: %s", body)
+	}
+	if strings.Contains(body, "m.txt") {
+		t.Error("the review should not carry the work the merge brought in")
+	}
+	if n := strings.Count(body, `<h2 id="f`); n != 1 {
+		t.Errorf("the review should carry one file section, got %d", n)
+	}
+
+	// the forward pair reviews inclusively: it diffs from the from commit's
+	// parent, so it carries the resolved a.txt, the b.txt the from side
+	// wrote and the m.txt the merge brought in
+	body = serve(mergeParent, merge)
+	for _, want := range []string{`data-copy="a.txt"`, `data-copy="b.txt"`, `data-copy="m.txt"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("the inclusive review should carry %s: %s", want, body)
 		}
-		if strings.Contains(body, "m.txt") {
-			t.Errorf("%s → %s: the review should not carry the work the merge brought in", pair[0][:7], pair[1][:7])
-		}
-		if n := strings.Count(body, `<h2 id="f`); n != 1 {
-			t.Errorf("%s → %s: the review should carry one file section, got %d", pair[0][:7], pair[1][:7], n)
-		}
+	}
+	if n := strings.Count(body, `<h2 id="f`); n != 3 {
+		t.Errorf("the inclusive review should carry three file sections, got %d", n)
 	}
 }

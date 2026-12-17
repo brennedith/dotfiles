@@ -62,18 +62,16 @@ type sidebarItem struct {
 	Del       int
 }
 
-// sidebar renders the commit list; clicking a commit diffs it against its
-// parent. Every commit the current diff covers wears the current highlight;
-// a commit greys out once every file it changed is reviewed. Commits a
+// sidebar renders the commit list; clicking a commit reviews it inclusively
+// with its parent. Every commit the current diff covers wears the current
+// highlight; a commit greys out once every file it changed is reviewed. Commits a
 // branch comparison covers that the loaded log does not hold lead the list,
 // highlighted; the staged and unstaged pseudo-refs follow — only the sides
 // that hold changed files — matching the picker order, with their done state
-// computed against the canonical view (HEAD vs the pseudo-ref). HEAD follows
-// the pseudo-refs as its own entry, the way the pickers order it: the same
-// mark and done state as the commit it names, opening the diff of HEAD
-// against its parent. The commit entries are the loaded first-parent chain —
-// a merge stands as a single entry carrying the totals of the changes it
-// made itself — and the commits a merge brought in are left out.
+// computed against the canonical view (HEAD vs the pseudo-ref). The commit
+// entries are the loaded first-parent chain — a merge stands as a single
+// entry carrying the totals of the changes it made itself — and the commits
+// a merge brought in are left out. The head commit's entry is the HEAD side.
 func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string) string {
 	snap := a.store.Snapshot()
 	covered := map[string]bool{}
@@ -152,14 +150,6 @@ func (a *App) sidebar(rev, rev2 string, width, context int, themeName, syntaxHig
 			Add:     add,
 			Del:     del,
 		})
-	}
-	// HEAD leads the commits as its own entry, the way the pickers order it:
-	// the same diff as the commit it names, labeled HEAD and carrying no hash
-	if commits := a.repo.Commits(); len(commits) > 0 {
-		c := commits[0]
-		head := item(c, covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash))
-		head.Commit, head.Hash, head.Label, head.Rev2 = "HEAD", "", "HEAD", urlQ("HEAD")
-		items = append(items, head)
 	}
 	for _, c := range a.repo.Commits() {
 		items = append(items, item(c, covered[c.Hash] || (len(covered) == 0 && c.Hash == reviewHash)))
@@ -288,7 +278,11 @@ type secData struct {
 	Wrap  template.HTML
 }
 
-func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string, files []git.File, errMsg, back string) string {
+// renderBody renders the diff sections. rev and rev2 are the refs picked;
+// base is the widened diff base for the eager sections. The lazy fetch URLs
+// carry the picked refs — /diff widens the pair itself, and passing base
+// there would widen twice.
+func (a *App) renderBody(rev, rev2, base string, width, context int, themeName, syntaxHighlight, display string, files []git.File, errMsg, back string) string {
 	th, _ := ansi.Lookup(themeName)
 	if errMsg != "" {
 		return render("body-error.html", bodyErrData{Err: errMsg})
@@ -301,7 +295,7 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 	for i, f := range files {
 		paths[i] = f.Path
 	}
-	blobs := a.repo.LoadBlobs(rev, rev2, paths)
+	blobs := a.repo.LoadBlobs(base, rev2, paths)
 	t0 := time.Now()
 	var out []string
 	tmpdir, err := os.MkdirTemp("", "difft")
@@ -332,7 +326,7 @@ func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntax
 		}
 		if !isDone && eager > 0 {
 			eager--
-			s.Wrap = template.HTML(renderWrap(rev, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, display, tmpdir))
+			s.Wrap = template.HTML(renderWrap(base, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, display, tmpdir))
 		}
 		out = append(out, render("file-section.html", s))
 	}
