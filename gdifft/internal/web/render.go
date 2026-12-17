@@ -62,9 +62,10 @@ type sidebarItem struct {
 	Del       int
 }
 
-// sidebar renders the commit list; clicking a commit reviews it inclusively
-// with its parent. Every commit the current diff covers wears the current
-// highlight; a commit greys out once every file it changed is reviewed. Commits a
+// sidebar renders the commit list; the entries pair each commit with its
+// first parent, so a click reviews the commit alone. Every commit the current
+// diff covers wears the current highlight; a commit greys out once every file
+// it changed is reviewed. Commits a
 // branch comparison covers that the loaded log does not hold lead the list,
 // highlighted; the staged and unstaged pseudo-refs follow — only the sides
 // that hold changed files — matching the picker order, with their done state

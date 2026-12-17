@@ -265,7 +265,8 @@ func TestChangedFilesSameSide(t *testing.T) {
 // it holds commits, otherwise rev2..rev so a reversed pair still names its
 // commit, and nothing when a side is a pseudo-ref, unresolvable or the same
 // commit on both sides. A pair that runs forward reviews inclusively, so the
-// from commit joins the set, oldest last.
+// from commit joins the set, oldest last — unless the from side is the to
+// side's direct first parent, which covers the to commit alone.
 func TestCoveredCommits(t *testing.T) {
 	repo := chdirRepo(t)
 	var hashes []string
@@ -281,10 +282,11 @@ func TestCoveredCommits(t *testing.T) {
 	if len(got) != 3 || got[0] != hashes[2] || got[1] != hashes[1] || got[2] != hashes[0] {
 		t.Errorf("CoveredCommits(HEAD~2, HEAD) = %v, want all three newest first", got)
 	}
-	// a pair one commit apart covers both endpoints
+	// the from side is the to side's direct parent, so the pair covers the to
+	// commit alone and the from side stays out
 	got = repo.CoveredCommits("HEAD~1", "HEAD")
-	if len(got) != 2 || got[0] != hashes[2] || got[1] != hashes[1] {
-		t.Errorf("CoveredCommits(HEAD~1, HEAD) = %v, want the two newest", got)
+	if len(got) != 1 || got[0] != hashes[2] {
+		t.Errorf("CoveredCommits(HEAD~1, HEAD) = %v, want the newest alone", got)
 	}
 	// a reversed pair falls back to the other range and names the rev side,
 	// without widening: the to side is the older one
@@ -309,9 +311,11 @@ func TestCoveredCommits(t *testing.T) {
 }
 
 // TestDiffBase checks the base a pair diffs from: a pair that runs forward
-// bases at the from commit's parent, so the review is inclusive, and any
-// other pair — reversed, same commit, a pseudo-ref, unresolvable — bases at
-// rev itself. The first commit's parent is the empty tree.
+// bases at the from commit's parent, so the review is inclusive, a pair whose
+// from side is the to side's direct parent bases at the from side itself, so
+// the review carries the to commit alone, and any other pair — reversed, same
+// commit, a pseudo-ref, unresolvable — bases at rev itself. The first commit's
+// parent is the empty tree.
 func TestDiffBase(t *testing.T) {
 	repo := chdirRepo(t)
 	var hashes []string
@@ -322,11 +326,13 @@ func TestDiffBase(t *testing.T) {
 	}
 	empty := gitIn(t, repo.Dir, "hash-object", "-t", "tree", "/dev/null")
 
-	// a forward pair bases at the from commit's parent
-	if got := repo.DiffBase("HEAD~1", "HEAD"); got != hashes[0] {
-		t.Errorf("DiffBase(HEAD~1, HEAD) = %s, want %s", got, hashes[0])
+	// the from side is the to side's direct parent, so the base stays at the
+	// from side and the review carries the to commit alone
+	if got := repo.DiffBase(hashes[1], "HEAD"); got != hashes[1] {
+		t.Errorf("DiffBase(second, HEAD) = %s, want the from side %s", got, hashes[1])
 	}
-	// the first commit's parent is the empty tree
+	// a forward pair with a commit between the sides bases at the from
+	// commit's parent, and the first commit's parent is the empty tree
 	if got := repo.DiffBase("HEAD~2", "HEAD"); got != empty {
 		t.Errorf("DiffBase(HEAD~2, HEAD) = %s, want the empty tree %s", got, empty)
 	}
@@ -656,20 +662,21 @@ func TestCleanMergePairEmpty(t *testing.T) {
 	}
 }
 
-// TestCoveredCommitsMerge checks a merge pair covers the merge and its from
-// side: the commits the merge brought in are not part of the range, so the
-// merge's messages card lists the merge and not what it brought in, and the
-// inclusive pair still names the merge's first parent.
+// TestCoveredCommitsMerge checks a merge pair covers the merge alone: the
+// commits the merge brought in are not part of the range, and the pair with
+// its direct parent reviews the merge by itself, so the messages card lists
+// the merge and neither the parent nor what the merge brought in.
 func TestCoveredCommitsMerge(t *testing.T) {
 	repo, tip, merge1, _, _ := mergeScenario(t)
 	if err := repo.LoadCommits(500); err != nil {
 		t.Fatal(err)
 	}
-	// the pair below merge one covers merge one and its parent, the from side
+	// the pair below merge one is the merge and its direct parent, so it
+	// covers the merge alone
 	parent := gitIn(t, repo.Dir, "rev-parse", merge1+"^")
 	got := repo.CoveredCommits(parent, merge1)
-	if len(got) != 2 || got[0] != merge1 || got[1] != parent {
-		t.Errorf("CoveredCommits(merge1^, merge1) = %v, want the merge and its parent", got)
+	if len(got) != 1 || got[0] != merge1 {
+		t.Errorf("CoveredCommits(merge1^, merge1) = %v, want the merge alone", got)
 	}
 	msgs := repo.CommitMessages(parent, merge1)
 	if len(msgs) != 1 || !strings.Contains(msgs[0], "merge main one") {

@@ -223,8 +223,9 @@ func (a *App) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.refs = a.buildRefs()
 
 	// a pair that runs forward reviews history inclusively: the diff bases
-	// at the from commit's parent, while the pickers keep the refs picked
-	// and the page names them
+	// at the from commit's parent — a pair whose from side is the to side's
+	// direct parent reviews the to commit alone — while the pickers keep
+	// the refs picked and the page names them
 	base := a.repo.DiffBase(rev, rev2)
 	title := "difftastic — " + refLabel(rev) + " vs " + refLabel(rev2)
 	files, ferr := a.repo.ChangedFiles(base, rev2)
