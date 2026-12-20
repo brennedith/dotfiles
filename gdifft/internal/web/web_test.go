@@ -646,8 +646,8 @@ func TestHandlerEmptySide(t *testing.T) {
 }
 
 // TestHandlerSidebarCoveredCommits checks the commit list marks every commit
-// the current diff covers: a range view reviews inclusively and highlights
-// both endpoints and the commits between, a reversed pair highlights the rev
+// the current diff covers: a range view highlights exactly the commits the
+// range holds and leaves the from side out, a reversed pair highlights the rev
 // side, and a pseudo-ref view marks only the current entry.
 func TestHandlerSidebarCoveredCommits(t *testing.T) {
 	repo := chdirRepo(t)
@@ -671,16 +671,19 @@ func TestHandlerSidebarCoveredCommits(t *testing.T) {
 		return strings.Contains(sidebarEntry(body, commit), `class="commit cur`)
 	}
 
-	// HEAD~2..HEAD reviews inclusively: all three commits are covered and
-	// marked, the from commit (the oldest) included
+	// HEAD~2..HEAD covers exactly the range: the two commits between the
+	// sides are marked, the from commit (the oldest) left unmarked
 	body := serve("?rev=HEAD~2&rev2=HEAD")
-	for _, h := range hashes {
+	for _, h := range hashes[1:] {
 		if !isCur(body, h) {
-			t.Errorf("commit %s is covered by the inclusive range but unmarked", h[:7])
+			t.Errorf("commit %s is covered by the range but unmarked", h[:7])
 		}
 	}
-	if n := strings.Count(body, `class="commit cur`); n != 3 {
-		t.Errorf("the inclusive range should mark 3 entries, got %d", n)
+	if isCur(body, hashes[0]) {
+		t.Error("the from commit should stay unmarked")
+	}
+	if n := strings.Count(body, `class="commit cur`); n != 2 {
+		t.Errorf("the range should mark 2 entries, got %d", n)
 	}
 
 	// a reversed pair highlights the rev side, not the rev2 side
@@ -704,12 +707,11 @@ func TestHandlerSidebarCoveredCommits(t *testing.T) {
 	}
 }
 
-// TestHandlerInclusivePair checks a from/to pair of commits reviews history
-// inclusively: the older commit picked as from has its own changes in the
-// diff, both endpoints are marked, the messages name the from commit, and the
-// page still names and the pickers still carry the refs picked. A pair whose
-// sides sit side by side is the exception: it reviews the to commit alone.
-func TestHandlerInclusivePair(t *testing.T) {
+// TestHandlerNativePair checks a from/to pair of commits reviews history the
+// way git handles refs: the pair carries exactly the changes between the two
+// sides, the marks and the messages name exactly from..to, and the from
+// commit's own changes stay out.
+func TestHandlerNativePair(t *testing.T) {
 	repo := chdirRepo(t)
 	writeFile(t, repo, "a.txt", "one\n")
 	commitAll(t, repo, "add a")
@@ -737,19 +739,39 @@ func TestHandlerInclusivePair(t *testing.T) {
 		return strings.Contains(sidebarEntry(body, commit), `class="commit cur`)
 	}
 
-	// from the first commit to the tip: the first commit's parent is the
-	// empty tree, so the diff carries all three files and all three commits
-	// are marked
+	// from the first commit to the tip: the diff carries the changes between
+	// the two sides, and the from commit's own file stays out
 	body := serve("?rev=" + first + "&rev2=" + third)
-	for _, want := range []string{"a.txt", "b.txt", "c.txt"} {
+	for _, want := range []string{"b.txt", "c.txt"} {
 		if !strings.Contains(body, want) {
-			t.Errorf("the inclusive diff should show %s", want)
+			t.Errorf("the diff should show %s", want)
 		}
 	}
-	for _, h := range []string{first, second, third} {
+	if strings.Contains(body, "a.txt") {
+		t.Error("the from commit's own file should stay out of the review")
+	}
+	// the marks name exactly from..to: the commits between the sides and the
+	// to side, the from commit left unmarked
+	for _, h := range []string{second, third} {
 		if !isCur(body, h) {
-			t.Errorf("commit %s joins the inclusive review but is unmarked", h[:7])
+			t.Errorf("commit %s is covered by the range but unmarked", h[:7])
 		}
+	}
+	if isCur(body, first) {
+		t.Error("the from commit should stay unmarked")
+	}
+	if n := strings.Count(body, `class="commit cur`); n != 2 {
+		t.Errorf("the range should mark 2 entries, got %d", n)
+	}
+	// the messages name exactly from..to
+	if !strings.Contains(body, `<span class="msg-subj">add b</span>`) || !strings.Contains(body, `<span class="msg-subj">add c</span>`) {
+		t.Error("the messages should name the commits between the sides")
+	}
+	if strings.Contains(body, `<span class="msg-subj">add a</span>`) {
+		t.Error("the messages should leave the from commit out")
+	}
+	if n := strings.Count(body, `<details class="msg-card"`); n != 2 {
+		t.Errorf("the review should carry 2 message cards, got %d", n)
 	}
 	// the page still names the refs picked and the pickers still carry them
 	if !strings.Contains(body, "difftastic — "+first[:7]+" vs "+third[:7]) {
@@ -759,29 +781,6 @@ func TestHandlerInclusivePair(t *testing.T) {
 		if n := strings.Count(body, `data-value="`+h+`"`); n != 2 {
 			t.Errorf("the pickers should carry %s on both sides, got %d", h[:7], n)
 		}
-	}
-
-	// from the middle commit to the tip: the two sit side by side, so the
-	// review carries the tip alone — its file only, it marked and the
-	// messages naming it alone, the commits below left out
-	body = serve("?rev=" + second + "&rev2=" + third)
-	if !strings.Contains(body, "c.txt") {
-		t.Error("the review should carry the to commit's file")
-	}
-	if strings.Contains(body, "b.txt") {
-		t.Error("the from commit's file should stay out when the sides sit side by side")
-	}
-	if !isCur(body, third) {
-		t.Error("the to commit should be marked")
-	}
-	if isCur(body, second) || isCur(body, first) {
-		t.Error("the commits below the to side should not be marked")
-	}
-	if !strings.Contains(body, `<span class="msg-subj">add c</span>`) {
-		t.Error("the messages should name the to commit")
-	}
-	if strings.Contains(body, `<span class="msg-subj">add b</span>`) {
-		t.Error("the messages should not reach past the to commit")
 	}
 }
 
@@ -1605,10 +1604,10 @@ func TestHandlerBranchCompare(t *testing.T) {
 	if !strings.Contains(f2, `data-tip="+1 &minus;0"`) {
 		t.Errorf("the entry should carry its own diff totals: %s", f2)
 	}
-	// the inclusive pair reaches back to the from side: base is the older
-	// commit the review starts from, so it is listed and marked current
-	if baseEntry := sidebarEntry(body, base); baseEntry == "" || !strings.Contains(baseEntry, "cur") {
-		t.Errorf("the base commit should be the marked from side of the review: %s", baseEntry)
+	// the from commit stays out of the marks: the range covers the branch's
+	// two commits, not the base the review starts from
+	if baseEntry := sidebarEntry(body, base); baseEntry == "" || strings.Contains(baseEntry, "cur") {
+		t.Errorf("the base commit should be listed and left unmarked: %s", baseEntry)
 	}
 	// the branch is selectable in both pickers
 	if n := strings.Count(body, `data-value="feature"`); n != 2 {

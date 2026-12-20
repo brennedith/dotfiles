@@ -279,11 +279,7 @@ type secData struct {
 	Wrap  template.HTML
 }
 
-// renderBody renders the diff sections. rev and rev2 are the refs picked;
-// base is the widened diff base for the eager sections. The lazy fetch URLs
-// carry the picked refs — /diff widens the pair itself, and passing base
-// there would widen twice.
-func (a *App) renderBody(rev, rev2, base string, width, context int, themeName, syntaxHighlight, display string, files []git.File, errMsg, back string) string {
+func (a *App) renderBody(rev, rev2 string, width, context int, themeName, syntaxHighlight, display string, files []git.File, errMsg, back string) string {
 	th, _ := ansi.Lookup(themeName)
 	if errMsg != "" {
 		return render("body-error.html", bodyErrData{Err: errMsg})
@@ -296,7 +292,7 @@ func (a *App) renderBody(rev, rev2, base string, width, context int, themeName, 
 	for i, f := range files {
 		paths[i] = f.Path
 	}
-	blobs := a.repo.LoadBlobs(base, rev2, paths)
+	blobs := a.repo.LoadBlobs(rev, rev2, paths)
 	t0 := time.Now()
 	var out []string
 	tmpdir, err := os.MkdirTemp("", "difft")
@@ -327,7 +323,7 @@ func (a *App) renderBody(rev, rev2, base string, width, context int, themeName, 
 		}
 		if !isDone && eager > 0 {
 			eager--
-			s.Wrap = template.HTML(renderWrap(base, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, display, tmpdir))
+			s.Wrap = template.HTML(renderWrap(rev, rev2, f.Path, l.i, blobs, th, width, context, syntaxHighlight, display, tmpdir))
 		}
 		out = append(out, render("file-section.html", s))
 	}

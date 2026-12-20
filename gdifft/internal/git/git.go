@@ -384,35 +384,6 @@ func (r *Repo) LoadCommits(maxCommits int) error {
 	return nil
 }
 
-// isDirectParent reports whether from is the to commit's direct first parent;
-// false when the to side has no parent.
-func isDirectParent(from, to string) bool {
-	parents := parentsOf(to)
-	return len(parents) > 0 && parents[0] == from
-}
-
-// DiffBase returns the base a rev/rev2 pair diffs from: the from side's first
-// parent when both sides resolve to commits and the from side is the older
-// one, so the pair reviews history inclusively and the from commit's own
-// changes join the diff. A pair whose from side is the to side's direct first
-// parent is the exception: the base stays at the from side, so the review
-// carries the to commit alone. Every other pair diffs from rev itself. The
-// first commit's parent is the empty tree, which git diff accepts as a base.
-func (r *Repo) DiffBase(rev, rev2 string) string {
-	h1, ok1 := r.CommitHashFor(rev)
-	h2, ok2 := r.CommitHashFor(rev2)
-	if !ok1 || !ok2 || h1 == h2 {
-		return rev
-	}
-	if _, err := runGit("merge-base", "--is-ancestor", h1, h2); err != nil {
-		return rev
-	}
-	if isDirectParent(h1, h2) {
-		return rev
-	}
-	return r.CommitParent(h1)
-}
-
 // ResolveRef expands a short hash to its full form; worktree, index and HEAD
 // pass through unchanged. A branch name passes through as its name so the
 // page shows it as typed; tags and hashes still expand. An unknown ref is
@@ -671,14 +642,11 @@ func (r *Repo) LoadBlobs(rev, rev2 string, paths []string) map[BlobKey][]byte {
 	return data
 }
 
-// CoveredCommits returns the commits the rev/rev2 diff covers: those on
+// CoveredCommits returns the commits the rev..rev2 diff covers: those on
 // rev2's first-parent chain that rev does not reach, or the other way round
-// when that range is empty, so a reversed pair still names its commit. A pair
-// that runs forward reviews history inclusively, so the from commit joins the
-// set, oldest last; a pair whose from side is the to side's direct first
-// parent reviews the to commit alone, so the from side stays out. A merge
-// stands as itself — the commits it brought in are not covered. Nil when
-// either side does not resolve to a commit or both name the same one.
+// when that range is empty, so a reversed pair still names its commit. A
+// merge stands as itself — the commits it brought in are not covered. Nil
+// when either side does not resolve to a commit or both name the same one.
 func (r *Repo) CoveredCommits(rev, rev2 string) []string {
 	h1, ok1 := r.CommitHashFor(rev)
 	h2, ok2 := r.CommitHashFor(rev2)
@@ -700,13 +668,6 @@ func (r *Repo) CoveredCommits(rev, rev2 string) []string {
 		if line != "" {
 			hashes = append(hashes, strings.TrimSpace(line))
 		}
-	}
-	// the pair runs forward when the from side is an ancestor of the to side
-	// and the two differ; the from commit joins the covered set, oldest last,
-	// unless it is the to side's direct first parent, which reviews the to
-	// commit alone
-	if _, err := runGit("merge-base", "--is-ancestor", h1, h2); err == nil && !isDirectParent(h1, h2) {
-		hashes = append(hashes, h1)
 	}
 	return hashes
 }

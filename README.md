@@ -20,15 +20,10 @@ Enter picks the highlighted entry, or submits typed text that matches no entry
 (a tag, a remote ref, a hash outside the commit window) as-is. The entries are
 staged and unstaged — each listed only while its side holds changed files —
 then the loaded commits, the local branches, and any CLI-passed ref outside
-the commit window; the branch list refreshes with the commit list. From and To
-are inclusive: when both sides resolve to commits and the from side is the
-older one, the review diffs from the from commit's parent, so the from commit's
-own changes join the diff, the file list, the messages and the highlighted
-commits; the exception is a pair whose from side is the to side's direct first
-parent, which reviews the to commit alone — clicking a commit in the sidebar,
-which pairs the commit with its parent, reviews that commit on its own; a pair
-that does not run forward — reversed, the same commit on both sides, a
-pseudo-ref or an unresolvable side — does not widen. The swap button
+the commit window; the branch list refreshes with the commit list. A pair of
+commits reviews what changed between the two sides: the diff, the file list,
+the messages and the highlighted commits carry exactly what `from..to` covers,
+and the from commit's own changes stay out. The swap button
 exchanges the two sides, and clicking the gdifft brand resets both sides to
 HEAD while keeping the other controls. Review state persists in the repo's git
 dir and never enters the worktree. It is keyed by
